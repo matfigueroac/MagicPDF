@@ -132,8 +132,15 @@ test('missing glyphs use the original full face supplied in Format', async ({pag
     const field = page.getByRole('textbox', {name: 'Editar texto del PDF'});
     const toolbar = page.getByRole('toolbar', {name: 'Cambios de texto'});
     const before = await (await request.get(`/api/download/${filename}`)).body();
+    const missingPreview = page.waitForResponse(response => response.url().endsWith('/api/edit-text-preview'));
     await field.fill('Texto mono ZZ');
+    const rejectedPreview = await missingPreview;
+    expect(rejectedPreview.status(), await rejectedPreview.text()).toBe(422);
+    await expect(page.getByRole('alert')).toContainText('no incluye todas las letras');
+    const missingCommit = page.waitForResponse(response => response.url().endsWith('/api/edit-text'));
     await toolbar.getByRole('button', {name: 'Aplicar texto', exact: true}).click();
+    const rejectedCommit = await missingCommit;
+    expect(rejectedCommit.status(), await rejectedCommit.text()).toBe(422);
     await expect(page.getByRole('alert')).toContainText('no incluye todas las letras');
     expect((await (await request.get(`/api/download/${filename}`)).body()).equals(before)).toBe(true);
 
