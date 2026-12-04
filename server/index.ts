@@ -18,6 +18,7 @@ import {
   getRenderStatus,
   getPageParagraphs,
   editParagraph,
+  TextEditError,
   addTextToPage,
   addImageToPage,
   combinePdfs,
@@ -311,20 +312,60 @@ app.post('/api/image-edit', async (req, res) => {
 /**
  * 5. Edit an existing paragraph text (WYSIWYG Edit)
  */
-app.post('/api/edit-text', async (req, res) => {
+const textPreviews = new Set<string>();
+app.post(['/api/edit-text', '/api/edit-text-preview'], async (req, res) => {
+  const preview = req.path === '/api/edit-text-preview';
+  let previewFile: string | undefined;
   try {
-    const { filename, page, paragraph, text, font, size, color, bold, italic } = req.body;
-    const filePath = path.join(UPLOADS_DIR, filename);
+    const { filename, page, paragraph, text, expectedText, font, size, color, bold, italic, lineWidth, sourceFont } = req.body;
+    const filePath = safeFile(filename);
 
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ error: 'Archivo no encontrado' });
     }
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(paragraph) || paragraph < 1 || typeof text !== 'string') {
+      return res.status(400).json({ error: 'Texto o párrafo inválido.' });
+    }
+    if (lineWidth !== undefined && (!Number.isFinite(lineWidth) || lineWidth <= 0 || /[\r\n]/.test(text))) {
+      return res.status(400).json({ error: 'Ancho o texto de una línea inválido.' });
+    }
+    if (preview) {
+      if (textPreviews.has(filePath)) return res.status(429).json({ error: 'Hay otra vista previa en curso.' });
+      textPreviews.add(filePath);
+      previewFile = filePath;
+    }
+    const current = (await getPageParagraphs(filePath, page)).find(p => p.paragraph === paragraph);
+    if (!current || (typeof expectedText === 'string' && current.text !== expectedText)) {
+      return res.status(409).json({ error: 'El párrafo cambió. Cancela este borrador y vuelve a seleccionar el texto.' });
+    }
 
-    await editParagraph(filePath, page, paragraph, text, { font, size, color, bold, italic });
-    res.json({ success: true, message: 'Texto actualizado' });
+    let fontBytes: Buffer | undefined;
+    if (sourceFont !== undefined) {
+      if (typeof sourceFont !== 'string' || sourceFont.length > 12 * 1024 * 1024) {
+        return res.status(400).json({ error: 'La fuente debe ser un archivo TTF u OTF de hasta 9 MB.' });
+      }
+      fontBytes = Buffer.from(sourceFont, 'base64');
+      if (fontBytes.length < 12 ||
+          (fontBytes.readUInt32BE(0) !== 0x00010000 && fontBytes.toString('ascii', 0, 4) !== 'OTTO')) {
+        return res.status(400).json({ error: 'Selecciona un archivo de fuente TTF u OTF válido.' });
+      }
+    }
+    const options = { font, size, color, bold, italic, lineWidth, sourceFont: fontBytes };
+    if (preview) {
+      const bytes = await editParagraph(filePath, page, current, text, options, async file => {
+        const scene = await readerScene(file, false);
+        return scene.bytes ? Buffer.from(scene.bytes) : fs.promises.readFile(file);
+      });
+      return res.set('Cache-Control', 'no-store').type('pdf').send(bytes);
+    }
+    await editParagraph(filePath, page, current, text, options);
+    res.json({ success: true });
   } catch (error: any) {
+    if (error instanceof TextEditError) return res.status(422).json({ error: error.message });
     console.error('Error in /api/edit-text:', error);
     res.status(500).json({ error: error.message });
+  } finally {
+    if (previewFile) textPreviews.delete(previewFile);
   }
 });
 

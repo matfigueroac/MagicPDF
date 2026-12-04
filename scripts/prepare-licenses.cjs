@@ -82,7 +82,7 @@ for (const location of [...locations].sort()) {
 if (missing.length) throw new Error(`Falta el texto de licencia de ${missing.join(', ')}.`);
 
 for (const [title, directory] of [
-  ['PDFCraft 0.4.0', 'bin/licenses'],
+  ['PDFCraft 0.23.2', 'dist-pdfcraft/licenses'],
   ['Datos de OCR en español e inglés (Tesseract)', 'docs/licencias-ocr'],
 ]) {
   const absolute = path.join(root, directory);

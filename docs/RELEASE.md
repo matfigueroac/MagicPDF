@@ -62,4 +62,4 @@ Para ensayar localmente, genera dos versiones con `node scripts/build-windows-st
 
 ## Procedencia de PDFCraft
 
-MagicPDF incluye `bin/pdfcraft-cli.exe` de PDFCraft 0.4.0 para Windows x64. Coincide con el ejecutable del archivo `pdfcraft-0.4.0-windows-x64-portable.zip` publicado por el proyecto. Su SHA-256 es `e92d20827e0b23efdcccb9aa799d3e99a695bc3412bcffc99f36724c01379ca7`. El instalador conserva las [licencias y avisos](../bin/licenses) en `resources/bin/licenses`. El archivo `NOTICE` corresponde a la etiqueta `v0.4.0`. [Release original de PDFCraft](https://github.com/storytold/pdfcraft/releases/tag/v0.4.0)
+MagicPDF incluye el ejecutable de PDFCraft 0.23.2 para Windows x64. Durante la compilación, `scripts/prepare-pdfcraft.cjs` descarga el paquete portátil oficial y verifica el SHA-256 del ZIP y del ejecutable. Para compilar con una copia local del ZIP oficial, indica su ruta en `MAGICPDF_PDFCRAFT_ARCHIVE`. El instalador incluye las licencias y el `NOTICE` del paquete en `resources/bin/licenses`. [Release original de PDFCraft](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2)

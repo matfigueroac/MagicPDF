@@ -55,9 +55,12 @@ test('PDF tabs switch documents and close only the requested file', async ({ pag
 
     await page.getByRole('tab', { name: 'Segundo.pdf', exact: true }).click();
     await expect(page.locator('.reader .textLayer').first()).toContainText('Segundo pagina 1');
+    await page.getByRole('button', { name: 'Editar PDF', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Editar texto: Segundo pagina 1', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Cerrar Segundo.pdf', exact: true }).click();
     await expect(page.getByRole('tab')).toHaveCount(2);
     await expect(page.getByRole('tab', { selected: true })).toHaveText('Tercero.pdf');
+    await expect(page.getByRole('button', { name: 'Editar PDF', exact: true })).toBeVisible();
     await expect(page.getByLabel('Número de página', { exact: true })).toHaveValue('1');
     await expect(page.locator('.reader .textLayer').first()).toContainText('Tercero pagina 1');
     // Closing a background tab must leave the current PDF untouched.

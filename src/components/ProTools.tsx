@@ -10,7 +10,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { ToolbarPortal } from "./ToolbarPortal";
-import { awaitAnnotationWrites, writeAnnotation } from "../api/client";
+import { awaitAnnotationWrites, recognizePages, writeAnnotation } from "../api/client";
 import type { PdfDocument, ToolType } from "../types";
 type Field = {
   name: string;
@@ -53,11 +53,13 @@ function parsePages(value: string, total: number) {
 export function ProTools({
   document: doc,
   currentPage,
+  onBeforeRevision,
   onUpdated,
   onNavigate,
 }: {
   document: PdfDocument;
   currentPage: number;
+  onBeforeRevision: () => Promise<unknown>;
   onUpdated: (pages?: number) => void;
   onNavigate: (mode: "viewer" | "editor" | "organize" | "tools", tool?: ToolType) => void;
 }) {
@@ -133,6 +135,7 @@ export function ProTools({
     setBusy(true);
     setMessage("");
     try {
+      await onBeforeRevision();
       await action();
       await refresh();
     } catch (e) {
@@ -193,14 +196,10 @@ export function ProTools({
           .catch(() => {});
       }, 1500);
       try {
-        const data = await api("/api/ocr", {
-          filename: doc.filename,
-          pages,
-          language,
-        });
-        onUpdated();
+        const results = await recognizePages(doc.filename, pages, language);
+        if (results.some(result => result.words)) onUpdated();
         setMessage(
-          data.results
+          results
             .map(
               (r: { page: number; text: string; confidence: number }) =>
                 `Página ${r.page} · ${Math.round(r.confidence)}%\n${r.text}`,

@@ -12,7 +12,7 @@ async function clean(filename: string) {
 test("Pro Lite: editable forms, undo/redo, text layout and overflow validation", async ({
   page,
   request,
-}) => {
+}, info) => {
   const pdf = await PDFDocument.create(),
     p = pdf.addPage(),
     font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -126,7 +126,7 @@ test("Pro Lite: editable forms, undo/redo, text layout and overflow validation",
     await expect(page.locator(".reader .textLayer").first()).toContainText(
       "Precise layout",
     );
-    await page.screenshot({ path: "work/pro-lite-verified.png" });
+    await page.screenshot({ path: info.outputPath("pro-lite-verified.png") });
     expect(errors).toEqual([]);
   } finally {
     await page.close();
@@ -167,6 +167,7 @@ test("offline OCR turns a scanned page into searchable PDF and can be undone", a
     pdf
       .addPage([595, 842])
       .drawImage(image, { x: 0, y: 0, width: 595, height: 842 });
+    pdf.addPage([595, 842]).drawText("Texto digital existente", { x: 60, y: 760 });
     const uploaded = page.waitForResponse((r) =>
       r.url().endsWith("/api/upload"),
     );
@@ -179,9 +180,9 @@ test("offline OCR turns a scanned page into searchable PDF and can be undone", a
         buffer: Buffer.from(await pdf.save()),
       });
     filename = (await (await uploaded).json()).documents[0].filename;
-    await page.getByLabel("Herramientas").click();
-    await page.getByRole("button", { name: "OCR local" }).click();
+    await page.locator(".scan-hint").getByRole("button", { name: "Reconocer texto" }).click();
     await page.getByLabel("Idioma", { exact: true }).selectOption("eng");
+    await page.getByPlaceholder("1-3, 5").fill("1-2");
     const ocr = page.waitForResponse((r) => r.url().endsWith("/api/ocr"), {
       timeout: 75000,
     });
@@ -190,12 +191,13 @@ test("offline OCR turns a scanned page into searchable PDF and can be undone", a
     const data = await response.json();
     expect(data.error || response.status()).toBe(200);
     expect(data.results[0].text).toContain("MAGICPDF OCR TEST");
+    expect(data.results[1].text).toContain("Página omitida");
     await expect(page.locator(".reader .textLayer").first()).toContainText(
       "MAGICPDF",
     );
     const lines = await (await request.get(`/api/lines/${filename}/1`)).json();
     expect(JSON.stringify(lines)).toContain("MAGICPDF");
-    await page.getByLabel("Herramientas").click();
+    await page.getByRole("button", { name: "Cerrar panel", exact: true }).click();
     await expect(
       page.getByRole("button", { name: "Deshacer", exact: true }),
     ).toBeEnabled();
@@ -235,6 +237,60 @@ test("offline OCR turns a scanned page into searchable PDF and can be undone", a
         return h.renders.active + h.renders.queued;
       })
       .toBe(0);
+    await clean(filename);
+  }
+});
+
+test("editing a scan replaces its visible letters in the same viewer", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.goto("/");
+  const imageBytes = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1000;
+    canvas.height = 800;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "white";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "black";
+    context.font = "60px Arial";
+    context.fillText("TEXTO ORIGINAL", 100, 180);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  const pdf = await PDFDocument.create();
+  const image = await pdf.embedPng(Buffer.from(imageBytes, "base64"));
+  pdf.addPage([500, 400]).drawImage(image, { x: 0, y: 0, width: 500, height: 400 });
+  const uploaded = page.waitForResponse(r => r.url().endsWith("/api/upload"));
+  await page.locator("input[type=file]").first().setInputFiles({
+    name: "escaneo-visible.pdf", mimeType: "application/pdf", buffer: Buffer.from(await pdf.save()),
+  });
+  const filename = (await (await uploaded).json()).documents[0].filename;
+  try {
+    const canvas = page.locator(".reader .canvasWrapper canvas").first();
+    await expect(canvas).toBeVisible();
+    const pixels = () => canvas.evaluate(el => {
+      const surface = el as HTMLCanvasElement;
+      const { data } = surface.getContext("2d")!.getImageData(0, 0, surface.width, surface.height);
+      return data.reduce((hash, byte) => Math.imul(hash ^ byte, 16777619), 2166136261);
+    });
+    const before = await pixels();
+    await page.getByRole("button", { name: "Editar PDF", exact: true }).click();
+    const recognized = page.waitForResponse(response => response.url().endsWith("/api/ocr"));
+    await page.getByRole("button", { name: "Reconocer y editar" }).click();
+    const response = await recognized;
+    const data = await response.json();
+    expect(data.error || response.status()).toBe(200);
+    expect(data.results[0].words, data.results[0].text).toBeGreaterThan(0);
+    const target = page.getByRole("button", { name: /^Editar texto: .*ORIGINAL/ });
+    await target.click();
+    expect(await pixels()).toBe(before);
+    const input = page.getByRole("textbox", { name: "Editar texto del PDF" });
+    await input.fill((await input.inputValue()).replace("ORIGINAL", "NUEVO"));
+    await input.press("Control+Enter");
+    await expect(page.locator(".reader .textLayer").first()).toContainText("NUEVO");
+    await expect(page.locator(".reader .textLayer").first()).not.toContainText("ORIGINAL");
+    await expect.poll(pixels).not.toBe(before);
+  } finally {
+    await page.close();
     await clean(filename);
   }
 });

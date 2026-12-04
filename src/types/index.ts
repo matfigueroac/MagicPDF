@@ -13,7 +13,9 @@ export interface PdfDocument {
 export interface ParagraphInfo {
   paragraph: number;
   lines?: number[];
+  rows?: number[][];
   text: string;
+  editor_text?: string;
   font?: string;
   size?: number;
   color?: string;

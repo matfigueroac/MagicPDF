@@ -41,14 +41,7 @@ export async function recognizePdf(
         ? path.join(process.resourcesPath, "ocr")
         : path.resolve(__dirname, "../dist-ocr");
     const workerPath = path.join(langPath, "worker.cjs");
-    progress("Preparando reconocimiento local…");
-    worker = await createWorker(language, 1, {
-      workerPath,
-      langPath,
-      cacheMethod: "none",
-      gzip: true,
-    });
-    const results: Array<{ page: number; text: string; confidence: number }> =
+    const results: Array<{ page: number; text: string; confidence: number; words?: number }> =
       [];
     for (const number of pageNumbers) {
       progress(
@@ -62,6 +55,15 @@ export async function recognizePdf(
           confidence: 100,
         });
         continue;
+      }
+      if (!worker) {
+        progress("Preparando reconocimiento local…");
+        worker = await createWorker(language, 1, {
+          workerPath,
+          langPath,
+          cacheMethod: "none",
+          gzip: true,
+        });
       }
       const image = await renderPage(file, number, 200);
       const page = pdf.getPage(number - 1),
@@ -92,7 +94,7 @@ export async function recognizePdf(
               ? [box.x + box.width - y, box.y + box.height - x]
               : [box.x + x, box.y + box.height - y];
       };
-      page.pushOperators(setTextRenderingMode(TextRenderingMode.Invisible));
+      let words = 0;
       for (const block of data.blocks || [])
         for (const paragraph of block.paragraphs)
           for (const line of paragraph.lines)
@@ -108,6 +110,7 @@ export async function recognizePdf(
                 })
                 .join("");
               if (!text.trim()) continue;
+              if (!words) page.pushOperators(setTextRenderingMode(TextRenderingMode.Invisible));
               const [x, y] = convert(word.bbox.x0, word.bbox.y1),
                 size = Math.max(
                   3,
@@ -120,14 +123,17 @@ export async function recognizePdf(
                 size,
                 rotate: degrees(rotation),
               });
+              words++;
             }
-      page.pushOperators(setTextRenderingMode(TextRenderingMode.Fill));
+      if (words) page.pushOperators(setTextRenderingMode(TextRenderingMode.Fill));
       results.push({
         page: number,
-        text: data.text,
+        text: words ? data.text : "No se encontró texto legible en esta página.",
         confidence: data.confidence,
+        words,
       });
     }
+    if (!results.some(result => result.words)) return results;
     const temporary = file + ".ocr-writing";
     try {
       await fs.writeFile(temporary, await pdf.save());

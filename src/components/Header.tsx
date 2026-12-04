@@ -136,7 +136,7 @@ export function Header(p: HeaderProps) {
         </>
       )}
       {!p.activeDoc && <div className="bar-spacer" />}
-      {p.activeDoc && p.viewMode === "viewer" && (
+      {p.activeDoc && (p.viewMode === "viewer" || p.viewMode === "editor") && (
         <div id="reading-controls" className="reading-controls" />
       )}
       <button

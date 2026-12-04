@@ -613,10 +613,10 @@ const scenes = new Map<
   string,
   Promise<{ annotations: DrawingAnnotation[]; bytes: Uint8Array | null }>
 >();
-export async function readerScene(file: string) {
+export async function readerScene(file: string, cache = true) {
   const stat = await fs.stat(file),
     cacheKey = `${file}:${stat.mtimeMs}:${stat.size}`;
-  const cached = scenes.get(cacheKey);
+  const cached = cache && scenes.get(cacheKey);
   if (cached) return cached;
   const task = (async () => {
     const bytes = await fs.readFile(file);
@@ -642,7 +642,7 @@ export async function readerScene(file: string) {
     }
     return { annotations, bytes: annotations.length ? await pdf.save() : null };
   })();
-  if (stat.size < 32 * 1024 * 1024) {
+  if (cache && stat.size < 32 * 1024 * 1024) {
     scenes.set(cacheKey, task);
     if (scenes.size > 2) scenes.delete(scenes.keys().next().value!);
     task.catch(() => scenes.delete(cacheKey));

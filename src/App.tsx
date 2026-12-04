@@ -11,7 +11,6 @@ const ViewerView = lazy(() =>
 import { useDocumentOpening } from "./hooks/useDocumentOpening";
 import { invalidatePageImages } from "./api/client";
 import { awaitAnnotationWrites } from "./api/client";
-import { EditorView } from "./components/EditorView";
 import { OrganizeView } from "./components/OrganizeView";
 import { ToolsView } from "./components/ToolsView";
 import { ProTools } from "./components/ProTools";
@@ -86,25 +85,38 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('pagehide', detach);
   }, []);
   const closing = useRef(false);
-  const flushAnnotations = async (docs: PdfDocument[]) => {
+  const flushContentEdits = useCallback(async (docs: PdfDocument[]) => {
+    const pending: Promise<unknown>[] = [];
+    window.dispatchEvent(new CustomEvent("magicpdf-flush-content", {
+      detail: { filenames: docs.map(d => d.filename), waitUntil: (p: Promise<unknown>) => pending.push(p) },
+    }));
+    await Promise.all(pending);
+    return pending.length > 0;
+  }, []);
+  const flushDocumentEdits = async (docs: PdfDocument[]) => {
     const pending: Promise<unknown>[] = [];
     window.dispatchEvent(new CustomEvent('magicpdf-flush-annotations', {detail:{waitUntil:(p:Promise<unknown>)=>pending.push(p)}}));
     await Promise.all(pending);
     await Promise.all(docs.map(d => awaitAnnotationWrites(d.filename)));
-    return pending.length ? docs.map(d => d.id === activeDoc?.id ? {...d, annotationRevision:(d.annotationRevision || 0)+1} : d) : docs;
+    const appliedContent = await flushContentEdits(docs);
+    return docs.map(d => d.id === activeDoc?.id ? {
+      ...d,
+      revision: (d.revision || 0) + Number(appliedContent),
+      annotationRevision: (d.annotationRevision || 0) + Number(pending.length > 0),
+    } : d);
   };
   useEffect(() => window.electronAPI?.onRequestClose?.(() => {
     if (closing.current) return;
     closing.current = true;
     void (async () => {
       try {
-        const flushed = await flushAnnotations(documents);
+        const flushed = await flushDocumentEdits(documents);
         const decision = await window.electronAPI!.confirmDocuments(flushed, true);
         if (decision) {
           await releaseClosedDocuments(flushed, decision);
           window.electronAPI!.closeConfirmed();
         }
-      } catch { alert('Hay una anotación que no se pudo guardar. Revisa el documento antes de cerrar.'); }
+      } catch { alert('Hay un cambio pendiente. Revisa el documento antes de cerrar.'); }
       finally { closing.current = false; }
     })();
   }), [documents, activeDoc]);
@@ -126,13 +138,18 @@ export const App: React.FC = () => {
   // Export Text Modal
   const [exportedText, setExportedText] = useState<{ text: string; name: string } | null>(null);
 
-  const acceptDocuments = useCallback((opened: PdfDocument[], view: ViewMode) => {
+  const acceptDocuments = useCallback(async (opened: PdfDocument[], view: ViewMode) => {
     const ids = new Set(opened.map(doc => doc.id));
     setDocuments(previous => [...previous.filter(doc => !ids.has(doc.id)), ...opened]);
+    const previous = workspace.current.activeDoc;
+    if (previous) {
+      try { await flushContentEdits([previous]); }
+      catch { return; }
+    }
     setActiveDoc(opened[0]);
     setCurrentPage(1);
-    setViewMode(view);
-  }, []);
+    setViewMode(view === "editor" ? "viewer" : view);
+  }, [flushContentEdits]);
   const opening = useDocumentOpening(acceptDocuments);
   const handleOpenAction = () => opening.openPicker();
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -184,18 +201,31 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [activeDoc]);
 
-  const handleSelectDoc = (doc: PdfDocument) => {
-    setActiveDoc(doc);
-    if (activeDoc?.id !== doc.id) setCurrentPage(1);
-    setViewMode("viewer");
+  const leaveEditor = async (navigate: () => void) => {
+    if (viewMode === "editor" && activeDoc) {
+      try {
+        await flushContentEdits([activeDoc]);
+      } catch {
+        return; // The inline editor keeps the draft and displays the save error.
+      }
+    }
+    navigate();
   };
+
+  const handleSelectDoc = (doc: PdfDocument) => void leaveEditor(() => {
+    if (activeDoc?.id !== doc.id) {
+      setActiveDoc(workspace.current.documents.find(d => d.id === doc.id) || doc);
+      setCurrentPage(1);
+    }
+    setViewMode("viewer");
+  });
 
   const handleCloseDoc = async (docId: string) => {
     const doc = workspace.current.documents.find(d => d.id === docId);
     if (!doc || closingDocuments.current.has(docId)) return;
     closingDocuments.current.add(docId);
     try {
-      const flushed = await flushAnnotations([doc]);
+      const flushed = await flushDocumentEdits([doc]);
       const decision = window.electronAPI?.confirmDocuments ? await window.electronAPI.confirmDocuments(flushed, true) : true;
       if (!decision) return;
       await releaseClosedDocuments(flushed, decision);
@@ -210,25 +240,23 @@ export const App: React.FC = () => {
       if (current.activeDoc?.id === docId) {
         setActiveDoc(fallback);
         setCurrentPage(1);
-        if (!fallback) {
-          setViewMode("dashboard");
-        }
+        setViewMode(fallback ? "viewer" : "dashboard");
       }
     } catch {
-      alert('No se pudo guardar la anotación pendiente. El documento permanece abierto.');
+      alert('No se pudo guardar el cambio pendiente. El documento permanece abierto.');
     } finally {
       closingDocuments.current.delete(docId);
     }
   };
 
-  const handleNavigate = (mode: ViewMode, tool?: ToolType) => {
+  const handleNavigate = (mode: ViewMode, tool?: ToolType) => void leaveEditor(() => {
     if (tool) setActiveTool(tool);
     if (!activeDoc && mode !== "dashboard") {
       void opening.openPicker(mode);
       return;
     }
     setViewMode(mode);
-  };
+  });
 
   const handleDocumentAdded = (newDoc: PdfDocument) => {
     setDocuments((prev) => [...prev, newDoc]);
@@ -270,41 +298,37 @@ export const App: React.FC = () => {
   };
   const handleSave = async () => {
     if (!activeDoc) return;
+    if (!activeDoc.originalDiskPath) return handleSaveAs();
     try {
-      await flushAnnotations([activeDoc]);
+      await flushDocumentEdits([activeDoc]);
     } catch {
       showToast(
-        "La última anotación no se guardó. Reinténtala antes de guardar el archivo.",
+        "Reintenta el cambio pendiente antes de guardar el archivo.",
       );
       return;
     }
-    if (activeDoc.originalDiskPath) {
-      try {
-        if (window.electronAPI?.saveFile) {
-          const res = await window.electronAPI.saveFile({
-            originalPath: activeDoc.originalDiskPath,
-            tempPath: activeDoc.path,
-          });
-          if (!res.success) throw new Error(res.error || "Error de escritura");
-        } else {
-          await saveToPath(activeDoc.filename, activeDoc.originalDiskPath);
-        }
-        showToast(`✓ Guardado en ${activeDoc.name}`);
-      } catch (err) {
-        showToast(`No se pudo guardar. ${err instanceof Error ? err.message : "Vuelve a intentarlo."}`);
+    try {
+      if (window.electronAPI?.saveFile) {
+        const res = await window.electronAPI.saveFile({
+          originalPath: activeDoc.originalDiskPath,
+          tempPath: activeDoc.path,
+        });
+        if (!res.success) throw new Error(res.error || "Error de escritura");
+      } else {
+        await saveToPath(activeDoc.filename, activeDoc.originalDiskPath);
       }
-      return;
+      showToast(`✓ Guardado en ${activeDoc.name}`);
+    } catch (err) {
+      showToast(`No se pudo guardar. ${err instanceof Error ? err.message : "Vuelve a intentarlo."}`);
     }
-    // Only if there is no originalDiskPath (e.g. web browser preview), ask where to save
-    await handleSaveAs();
   };
 
   const handleSaveAs = async () => {
     if (!activeDoc) return;
     try {
-      await flushAnnotations([activeDoc]);
+      await flushDocumentEdits([activeDoc]);
     } catch {
-      showToast("Espera a que termine el guardado de la anotación.");
+      showToast("Reintenta el cambio pendiente antes de guardar el archivo.");
       return;
     }
     if (window.electronAPI?.saveFileAs) {
@@ -332,10 +356,10 @@ export const App: React.FC = () => {
   const handlePrint = async () => {
     if (!activeDoc) return;
     try {
-      await flushAnnotations([activeDoc]);
+      await flushDocumentEdits([activeDoc]);
     } catch {
       showToast(
-        "La anotación pendiente no se guardó. Reinténtala antes de imprimir.",
+        "Reintenta el cambio pendiente antes de imprimir.",
       );
       return;
     }
@@ -355,6 +379,7 @@ export const App: React.FC = () => {
   const handleExportText = async () => {
     if (!activeDoc) return;
     try {
+      await flushDocumentEdits([activeDoc]);
       const text = await exportDocumentText(activeDoc.filename);
       setExportedText({ text, name: activeDoc.name });
     } catch (err: any) {
@@ -365,6 +390,7 @@ export const App: React.FC = () => {
   const handleExportCompressed = async () => {
     if (!activeDoc) return;
     try {
+      await flushDocumentEdits([activeDoc]);
       showToast("Comprimiendo PDF...");
       const res = await compressDocument(activeDoc.filename);
       handleDocumentUpdated();
@@ -406,9 +432,9 @@ export const App: React.FC = () => {
         theme={theme}
         onToggleTheme={toggleTheme}
         saveStatusMessage={saveStatusMessage}
-        onOpenDashboard={() => setViewMode("dashboard")}
+        onOpenDashboard={() => handleNavigate("dashboard")}
         viewMode={viewMode}
-        onRead={() => setViewMode("viewer")}
+        onRead={() => handleNavigate("viewer")}
         pagesOpen={pagesOpen}
         onTogglePages={() => setPagesOpen((open) => !open)}
       />
@@ -425,6 +451,7 @@ export const App: React.FC = () => {
           key={activeDoc.id}
           document={activeDoc}
           currentPage={currentPage}
+          onBeforeRevision={() => flushContentEdits([activeDoc])}
           onUpdated={handleDocumentUpdated}
           onNavigate={handleNavigate}
         />
@@ -452,7 +479,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {viewMode === "viewer" && activeDoc && (
+          {(viewMode === "viewer" || viewMode === "editor") && activeDoc && (
             <Suspense
               fallback={
                 <div className="m-auto text-sm" role="status">
@@ -467,21 +494,12 @@ export const App: React.FC = () => {
                 document={activeDoc}
                 currentPage={currentPage}
                 onPageChange={setCurrentPage}
+                editing={viewMode === "editor"}
                 onEnterEditMode={() => setViewMode("editor")}
                 onDocumentUpdated={handleDocumentUpdated}
                 onAnnotationsUpdated={handleAnnotationsUpdated}
               />
             </Suspense>
-          )}
-
-          {viewMode === "editor" && activeDoc && (
-            <EditorView
-              document={activeDoc}
-              currentPage={currentPage}
-              onPageChange={setCurrentPage}
-              onDocumentUpdated={handleDocumentUpdated}
-              onReturnToViewer={() => setViewMode("viewer")}
-            />
           )}
 
           {viewMode === "organize" && activeDoc && (

@@ -1,7 +1,7 @@
 {
   "name": "magic-pdf",
   "private": true,
-  "version": "1.12.5",
+  "version": "1.12.15",
   "description": "MagicPDF Pro Studio — The Modern PDF Workbench",
   "author": "MagicPDF",
   "license": "MIT",
@@ -15,9 +15,10 @@
     "test": "playwright test",
     "dev": "concurrently -k -n \"SERVER,CLIENT\" -c \"cyan,magenta\" \"npm run server\" \"npm run client\"",
     "client": "vite",
-    "server": "tsx watch server/index.ts",
+    "server": "npm run prepare:pdfcraft && tsx watch server/index.ts",
     "app": "electron .",
-    "build:server": "tsc -p tsconfig.server.json && esbuild server/index.ts --bundle --platform=node --format=cjs --outfile=dist-server/index.cjs --external:electron && node scripts/prepare-ocr.cjs",
+    "prepare:pdfcraft": "node scripts/prepare-pdfcraft.cjs",
+    "build:server": "npm run prepare:pdfcraft && tsc -p tsconfig.server.json && esbuild server/index.ts --bundle --platform=node --format=cjs --outfile=dist-server/index.cjs --external:electron && node scripts/prepare-ocr.cjs",
     "build": "tsc -b && vite build && npm run build:server && npm run licenses:windows",
     "licenses:windows": "node scripts/prepare-licenses.cjs",
     "dist": "npm run build && electron-builder --win nsis --publish never",
@@ -57,7 +58,7 @@
         ]
       },
       {
-        "from": "bin",
+        "from": "dist-pdfcraft",
         "to": "bin"
       }
     ],

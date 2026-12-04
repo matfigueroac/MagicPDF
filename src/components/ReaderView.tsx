@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ToolbarPortal } from "./ToolbarPortal";
 import { AnnotationWorkspace } from "./AnnotationWorkspace";
+import { EditorView } from "./EditorView";
 import type { DrawingAnnotation, DrawingKind } from "../types/annotations";
-import { writeAnnotation } from "../api/client";
+import { recognizePages, writeAnnotation } from "../api/client";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import {
   EventBus,
@@ -46,6 +47,7 @@ type Props = {
   document: PdfDocument;
   currentPage: number;
   onPageChange: (page: number) => void;
+  editing: boolean;
   onEnterEditMode: () => void;
   onDocumentUpdated: () => void;
   onAnnotationsUpdated: () => void;
@@ -77,6 +79,7 @@ export function ViewerView({
   document: doc,
   currentPage,
   onPageChange,
+  editing,
   onEnterEditMode,
   onDocumentUpdated,
   onAnnotationsUpdated,
@@ -138,7 +141,15 @@ export function ViewerView({
     "select" | "hand" | "highlight" | "underline"
   >("select");
   const hand = tool === "hand";
+  useEffect(() => {
+    setTool("select");
+    setDrawingMode(null);
+    setSelection(null);
+    window.getSelection()?.removeAllRanges();
+  }, [editing]);
   const [scanned, setScanned] = useState(false);
+  const [recognizing, setRecognizing] = useState(false);
+  const recognition = useRef<Promise<void> | null>(null);
   const [focus, setFocus] = useState(false),
     [busy, setBusy] = useState(false);
   const drag = useRef<{
@@ -157,6 +168,37 @@ export function ViewerView({
     }
   });
   const [marksOpen, setMarksOpen] = useState(false);
+  useEffect(() => {
+    const flush = (event: Event) => {
+      const { filenames, waitUntil } = (event as CustomEvent<{
+        filenames: string[];
+        waitUntil: (operation: Promise<void>) => void;
+      }>).detail;
+      if (recognition.current && filenames.includes(doc.filename)) waitUntil(recognition.current);
+    };
+    window.addEventListener("magicpdf-flush-content", flush);
+    return () => window.removeEventListener("magicpdf-flush-content", flush);
+  }, [doc.filename]);
+
+  function recognizeForEditing() {
+    if (recognition.current) return;
+    setRecognizing(true);
+    recognition.current = recognizePages(doc.filename, [currentPage], "spa+eng")
+      .then(([result]) => {
+        if (!result?.words) {
+          setNotice(result?.text || "No se encontró texto legible en esta página.");
+          return;
+        }
+        onDocumentUpdated();
+        setNotice("Texto reconocido. Haz clic en una palabra para editarla.");
+      })
+      .catch((error: Error) => setNotice(error.message))
+      .finally(() => {
+        recognition.current = null;
+        setRecognizing(false);
+      });
+  }
+
   useEffect(() => {
     if (!host.current || !pages.current) return;
     let disposed = false;
@@ -407,6 +449,7 @@ export function ViewerView({
     }
   };
   const capture = () => {
+    if (editing) return;
     const s = window.getSelection();
     if (!s || s.isCollapsed || !s.rangeCount || hand || drawingMode) {
       setSelection(null);
@@ -517,6 +560,7 @@ export function ViewerView({
             if ((e.target as HTMLElement).closest("button")) e.preventDefault();
           }}
         >
+          {editing ? <div id="content-edit-controls" className="reader-group" /> : <>
           <button
             title="Seleccionar y copiar texto"
             aria-label="Seleccionar texto"
@@ -546,12 +590,13 @@ export function ViewerView({
             <Underline size={17} />
             <span className="tool-label">Subrayar</span>
           </button>
-          <div id="drawing-controls" className="drawing-controls" />
+          </>}
+          <div id="drawing-controls" className="drawing-controls" style={editing ? { display: "none" } : undefined} />
           <button
             title="Mover la página"
             aria-label="Mover página"
             aria-pressed={hand}
-            onClick={() => choose("hand")}
+            onClick={() => choose(editing && hand ? "select" : "hand")}
           >
             <Hand size={17} />
           </button>
@@ -645,14 +690,14 @@ export function ViewerView({
             </button>
           </div>
         </details>
-        <button
+        {!editing && <button
           className="edit-mode-button"
           aria-label="Editar PDF"
           onClick={onEnterEditMode}
         >
           <Edit3 size={16} />
           <span>Editar PDF</span>
-        </button>
+        </button>}
       </ToolbarPortal>
       <AnnotationWorkspace
         filename={doc.filename}
@@ -671,7 +716,7 @@ export function ViewerView({
         }}
         onUpdated={onAnnotationsUpdated}
         onNotice={setNotice}
-        interactive={tool === "select"}
+        interactive={!editing && tool === "select"}
         onActivateSelection={() => {
           setDrawingMode(null);
           setTool("select");
@@ -762,7 +807,7 @@ export function ViewerView({
           </button>
         </div>
       )}
-      {selection && tool === "select" && (
+      {!editing && selection && tool === "select" && (
         <div
           className="selection-popover"
           role="toolbar"
@@ -805,21 +850,18 @@ export function ViewerView({
           </button>
         </div>
       )}
-      {scanned && (
+      {(scanned || recognizing) && (
         <div className="scan-hint">
-          <span>
-            Esta página es una imagen. Reconoce su texto para seleccionar y
-            anotar.
+          <span role={recognizing ? "status" : undefined}>
+            {recognizing ? "Reconociendo el texto de la página…" : editing
+              ? "Esta página no contiene texto digital. Reconoce sus letras para poder cambiarlas."
+              : "Esta página no tiene texto seleccionable. Usa OCR para recuperarlo."}
           </span>
-          <button
-            onClick={() =>
-              window.dispatchEvent(
-                new CustomEvent("magicpdf:tool", { detail: "ocr" }),
-              )
-            }
-          >
-            Reconocer texto
-          </button>
+          {!recognizing && (editing
+            ? <button onClick={recognizeForEditing}>Reconocer y editar</button>
+            : <button onClick={() => window.dispatchEvent(new CustomEvent("magicpdf:tool", { detail: "ocr" }))}>
+                Reconocer texto
+              </button>)}
         </div>
       )}
       <div className="reader-stage">
@@ -849,7 +891,7 @@ export function ViewerView({
                 left: event.currentTarget.scrollLeft,
               };
           }}
-          className={`reader-scroll reading-${mode} ${hand ? "reader-hand" : ""} ${tool === "highlight" || tool === "underline" ? "reader-annotating" : ""}`}
+          className={`reader-scroll reading-${mode} ${editing ? "reader-editing" : ""} ${hand ? "reader-hand" : ""} ${tool === "highlight" || tool === "underline" ? "reader-annotating" : ""}`}
           onMouseUp={() => {
             drag.current = null;
             capture();
@@ -882,12 +924,29 @@ export function ViewerView({
         >
           <div ref={pages} className="pdfViewer" />
         </div>
+        {editing && ready && engine.current?.viewer.pdfDocument && (
+          <EditorView
+            key={doc.revision || 0}
+            document={doc}
+            viewer={engine.current.viewer}
+            bus={engine.current.bus}
+            currentPage={currentPage}
+            panning={hand}
+            onSelectTool={() => choose("select")}
+            onDocumentUpdated={onDocumentUpdated}
+            onNotice={setNotice}
+          />
+        )}
       </div>
       <footer className="reader-footer">
         <span>
           {busy
             ? "Guardando anotación…"
-            : {
+            : editing && scanned
+              ? "Usa OCR para editar el texto de esta página."
+              : editing && !hand
+              ? "Haz clic en el texto de la página para editarlo."
+              : {
                 select: "Selecciona texto para copiar, resaltar o subrayar.",
                 hand: "Arrastra para mover la página.",
                 highlight: "Resaltar · arrastra sobre el texto.",

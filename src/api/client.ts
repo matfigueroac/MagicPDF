@@ -87,6 +87,17 @@ export async function getPageLines(
   return data.lines;
 }
 
+export async function recognizePages(filename: string, pages: number[], language: string) {
+  const response = await fetch(`${API_BASE}/ocr`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename, pages, language }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "No se pudo reconocer el texto");
+  return data.results as { page: number; text: string; confidence: number; words?: number }[];
+}
+
 export async function getPageImages(
   filename: string,
   page: number,
@@ -118,25 +129,48 @@ export async function editImage(
   if (!res.ok) throw new Error("Error al modificar imagen");
 }
 
-export async function editText(
+type TextEditOptions = {
+  font?: string;
+  size?: number;
+  color?: string;
+  bold?: boolean;
+  italic?: boolean;
+  lineWidth?: number;
+  sourceFont?: string;
+};
+
+async function requestTextEdit(
+  endpoint: 'edit-text' | 'edit-text-preview',
   filename: string,
   page: number,
   paragraph: number,
   text: string,
-  options: {
-    font?: string;
-    size?: number;
-    color?: string;
-    bold?: boolean;
-    italic?: boolean;
-  } = {},
-): Promise<void> {
-  const res = await fetch(`${API_BASE}/edit-text`, {
+  options: TextEditOptions,
+  expectedText?: string,
+  signal?: AbortSignal,
+) {
+  const res = await fetch(`${API_BASE}/${endpoint}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ filename, page, paragraph, text, ...options }),
+    body: JSON.stringify({ filename, page, paragraph, text, expectedText, ...options }),
+    signal,
   });
-  if (!res.ok) throw new Error("Error al actualizar texto");
+  if (!res.ok && res.status !== 429) throw new Error((await res.json()).error || "Error al actualizar texto");
+  return res;
+}
+
+export async function editText(
+  filename: string, page: number, paragraph: number, text: string, options: TextEditOptions = {}, expectedText?: string,
+): Promise<void> {
+  await requestTextEdit('edit-text', filename, page, paragraph, text, options, expectedText);
+}
+
+export async function previewTextEdit(
+  filename: string, page: number, paragraph: number, text: string, options: TextEditOptions, expectedText: string,
+  signal: AbortSignal,
+) {
+  const response = await requestTextEdit('edit-text-preview', filename, page, paragraph, text, options, expectedText, signal);
+  return response.status === 429 ? null : response.blob();
 }
 
 export async function addText(

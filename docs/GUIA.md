@@ -32,12 +32,14 @@
 - Ctrl+S guarda la copia de trabajo en el archivo original; **Guardar como** crea otro archivo. Las ediciones se aplican primero a la copia de trabajo local.
 - MagicPDF escribe y sincroniza un temporal junto al destino antes de reemplazar el PDF. Si el destino está bloqueado o falta espacio, puedes reintentar desde el documento abierto.
 - Al reiniciar tras una interrupción, MagicPDF limpia las nuevas copias registradas que coinciden con su original. En **Área de trabajo → Copias recuperables** puedes descargar o descartar las copias con cambios, las que perdieron su original y las subidas desde el navegador. Al alcanzar 10 GiB de copias recuperables en la sesión, se pausa la apertura de más PDF hasta liberar espacio. Los archivos anteriores al registro se conservan.
-- **Editar PDF** abre el editor de párrafos e imágenes existente.
+- **Editar PDF** activa la edición sobre el mismo visor. Haz clic en el texto y edítalo en su posición. **Aplicar texto** o Ctrl+Enter aplica el cambio. Esc cancela el borrador y Ctrl+S aplica y guarda en disco. El motor conserva la fuente, el tamaño y el color del documento cuando la fuente puede dibujar los nuevos caracteres. El texto guardado sigue siendo seleccionable.
+- Si al agregar letras el PDF trae solo un subconjunto de la fuente, usa **Formato → Cargar fuente original** para elegir el archivo TTF u OTF de la misma variante, con una licencia que permita incrustarla. También puedes elegir una fuente distinta en **Formato → Fuente**.
+- En una página escaneada, **Reconocer y editar** recupera el texto de esa página. Al editar una frase reconocida se redibujan las letras que cambian sobre el fondo local. La capa OCR no contiene la fuente tipográfica original del escaneo.
 - **OCR local** reconoce español e inglés sin conexión. Procesa hasta 20 páginas por lote y omite las que ya contienen texto; agrega una capa invisible que permite buscar, copiar y seleccionar. Revisa la transcripción: un escaneo de mala calidad puede producir errores.
 - **Formulario** permite completar campos AcroForm de texto, casillas, listas y opciones. Aplica los cambios y guarda con Ctrl+S. No aplana los campos, que permanecen editables en otros lectores.
 - **Deshacer / Rehacer** revierte cambios del PDF durante la sesión. Ctrl+Z y Ctrl+Shift+Z funcionan fuera de campos de escritura. Mantiene hasta 20 cambios y 128 MiB de historial compartido; los PDF mayores a 64 MiB se editan sin historial. Al cerrar la aplicación se pierde el historial, no los cambios guardados.
 - **Cuadro de texto** agrega texto con ajuste de línea, tipografía, alineación, color, posición y dimensiones en puntos PDF. Si no cabe, solicita ampliar el cuadro para evitar recortes. No redistribuye el contenido existente.
-- En el editor, selecciona una imagen para ajustar sus coordenadas X1/Y1/X2/Y2 y aplicar posición y tamaño.
+- En **Editar PDF**, activa **Editar imágenes** y selecciona una imagen para ajustar sus coordenadas X1/Y1/X2/Y2, girarla o voltearla.
 - La impresora abre el documento en una ventana del visor PDF de Chromium, con sus controles de impresión.
 - Los marcadores de lectura se guardan en este equipo. Los resaltados nuevos sí se incorporan al archivo PDF.
 - Sepia, noche, color del resaltador y concentración permiten adaptar la lectura. Esc sale de concentración.

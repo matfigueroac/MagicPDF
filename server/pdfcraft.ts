@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import path from 'path';
 import { randomUUID } from 'node:crypto';
 import fs from 'fs';
+const { replaceFile } = require('../electron/atomic-save.cjs');
 
 export function getAppPaths() {
   const isPackaged = process.resourcesPath !== undefined && !process.defaultApp;
@@ -9,13 +10,11 @@ export function getAppPaths() {
   // Find pdfcraft-cli.exe candidates across dev and production setups
   const candidates = [
     process.resourcesPath ? path.join(process.resourcesPath, 'bin', 'pdfcraft-cli.exe') : '',
-    path.join(__dirname, '..', 'bin', 'pdfcraft-cli.exe'),
-    path.join(__dirname, 'bin', 'pdfcraft-cli.exe'),
-    path.join(process.cwd(), 'resources', 'bin', 'pdfcraft-cli.exe'),
-    path.join(process.cwd(), 'bin', 'pdfcraft-cli.exe'),
+    path.join(__dirname, '..', 'dist-pdfcraft', 'pdfcraft-cli.exe'),
+    path.join(process.cwd(), 'dist-pdfcraft', 'pdfcraft-cli.exe'),
   ].filter(Boolean);
 
-  let cliPath = candidates.find(c => fs.existsSync(c)) || candidates[0];
+  const cliPath = candidates.find(c => fs.existsSync(c)) || candidates[0];
 
   let tempDir: string;
   let uploadsDir: string;
@@ -42,7 +41,9 @@ export function getAppPaths() {
 export interface ParagraphInfo {
   paragraph: number;
   lines?: number[];
+  rows?: number[][];
   text: string;
+  editor_text?: string;
   font?: string;
   size?: number;
   color?: string;
@@ -244,30 +245,143 @@ export async function editImage(
 /**
  * Edit/replace an existing paragraph
  */
-export async function editParagraph(
+type TextEditOptions = {
+  font?: string; size?: number; color?: string; bold?: boolean; italic?: boolean; lineWidth?: number; sourceFont?: Buffer;
+};
+type EditedRun = { text: string; font?: string; rect: ParagraphInfo['rect'] };
+
+function faceName(font?: string) {
+  return font?.replace(/^[A-Z]{6}\+/, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace(/regular$/, '');
+}
+
+function editedRow(paragraph: ParagraphInfo, runs: EditedRun[], text: string, size: number) {
+  const normalize = (value: string) => value.trim().normalize('NFC').replace(/\s+/gu, ' ');
+  const expected = normalize(text);
+  const [x1, y1, x2, y2] = paragraph.rect;
+  const vertical = x2 - x1 < y2 - y1 && y2 - y1 > (paragraph.size || 0) * 1.2;
+  const firstAxis = vertical ? 1 : 0;
+  const crossAxis = 1 - firstAxis;
+  const distance = (rect: EditedRun['rect']) => Math.min(
+    Math.hypot(rect[0] - x1, rect[1] - y1), Math.hypot(rect[0] - x1, rect[3] - y2),
+    Math.hypot(rect[2] - x2, rect[1] - y1), Math.hypot(rect[2] - x2, rect[3] - y2),
+  );
+  const candidates: { runs: EditedRun[]; extent: number; distance: number }[] = [];
+  for (const [start, first] of runs.entries()) {
+    if (distance(first.rect) > size * 1.5) continue;
+    let combined = first.text;
+    let low = first.rect[firstAxis], high = first.rect[firstAxis + 2];
+    for (let end = start; end < runs.length; end++) {
+      if (end > start) {
+        const current = runs[end], previous = runs[end - 1];
+        const crossDistance = Math.abs(current.rect[crossAxis + 2] - first.rect[crossAxis + 2]);
+        const gap = Math.min(Math.abs(current.rect[firstAxis] - previous.rect[firstAxis + 2]),
+          Math.abs(previous.rect[firstAxis] - current.rect[firstAxis + 2]));
+        if (crossDistance > 1 || gap > size / 2) break;
+        combined += current.text;
+        low = Math.min(low, current.rect[firstAxis]);
+        high = Math.max(high, current.rect[firstAxis + 2]);
+      }
+      const value = normalize(combined);
+      if (value === expected) {
+        candidates.push({ runs: runs.slice(start, end + 1), extent: high - low, distance: distance(first.rect) });
+        break;
+      }
+      if (!expected.startsWith(value)) break;
+    }
+  }
+  return candidates.sort((a, b) => a.distance - b.distance)[0];
+}
+
+export async function editParagraph<T>(
   pdfPath: string,
   pageNumber: number,
-  paragraphNumber: number,
+  paragraph: ParagraphInfo,
   newText: string,
-  options: { font?: string; size?: number; color?: string; bold?: boolean; italic?: boolean } = {}
-): Promise<string> {
+  options: TextEditOptions,
+  preview: ((file: string) => Promise<T>) | undefined = undefined,
+): Promise<T | undefined> {
+  const { lineWidth, sourceFont, ...format } = options;
   const editArgs: Record<string, any> = {
     doc: 1,
     page: pageNumber,
-    paragraph: paragraphNumber,
+    paragraph: paragraph.paragraph,
     text: newText,
-    ...options
+    width: lineWidth,
+    ...format
   };
 
-  const steps = [
-    { tool: 'doc_open', args: { path: pdfPath } },
-    { tool: 'text_edit', args: editArgs },
-    { tool: 'doc_save', args: { doc: 1, path: pdfPath } },
-    { tool: 'doc_close', args: { doc: 1 } }
-  ];
-  await runScript(steps);
-  return pdfPath;
+  const directory = preview ? getAppPaths().tempDir : path.dirname(pdfPath);
+  const output = path.join(directory, `.magicpdf-edit-${randomUUID()}.pdf`);
+  const fontPath = sourceFont ? path.join(getAppPaths().tempDir, `source-font-${randomUUID()}.ttf`) : undefined;
+  const size = Math.max(paragraph.size || 1, format.size || 1);
+  const source = faceName(paragraph.font);
+  const keepFace = Boolean(source && newText.trim() && !format.font &&
+    format.bold === undefined && format.italic === undefined);
+  const fontError = () => new TextEditError(
+    `La fuente ${paragraph.font?.replace(/^[A-Z]{6}\+/, '')} no incluye todas las letras. En Formato, carga la fuente original completa o elige otra fuente.`,
+  );
+  const stage = async (importPath?: string) => {
+    const steps = [
+      { tool: 'doc_open', args: { path: pdfPath } },
+      ...(keepFace ? [{ tool: 'text_lines', args: { doc: 1, page: pageNumber } }] : []),
+      ...(importPath ? [{ tool: 'text_font_import', args: { doc: 1, page: pageNumber, path: importPath } }] : []),
+      { tool: 'text_edit', args: editArgs },
+      { tool: 'text_lines', args: { doc: 1, page: pageNumber } },
+      preview
+        ? { tool: 'page_extract', args: { doc: 1, pages: [pageNumber], out: output } }
+        : { tool: 'doc_save', args: { doc: 1, path: output } },
+      { tool: 'doc_close', args: { doc: 1, discard_changes: preview ? true : undefined } },
+    ];
+    const results = await runScript(steps);
+    const [edit, inspected, saved] = results.slice(-4);
+    if (!Number.isFinite(saved?.bytes)) throw new Error('El motor no guardó el cambio de texto.');
+    const row = newText.trim() && !/[\r\n]/.test(newText)
+      ? editedRow(paragraph, (inspected?.lines ?? []).filter((line: EditedRun) => line.rect), newText, size)
+      : undefined;
+    if (importPath && faceName(results[keepFace ? 2 : 1]?.font) !== source) {
+      throw new TextEditError('El archivo cargado debe ser exactamente la fuente y el estilo originales.');
+    }
+    const originalFonts = new Set([source]);
+    if (keepFace) {
+      const lineIds = new Set(paragraph.lines);
+      for (const line of results[1]?.lines ?? []) {
+        if (lineIds.has(line.line)) originalFonts.add(faceName(line.font));
+      }
+    }
+    const fonts = row?.runs.map(run => run.font) ?? [edit?.paragraph?.font];
+    return { row, matches: fonts.every(font => originalFonts.has(faceName(font))) };
+  };
+  try {
+    if (keepFace && fontPath) await fs.promises.writeFile(fontPath, sourceFont!, { flag: 'wx' });
+    const attempt = async (file?: string) => {
+      try { return await stage(file); }
+      catch (error) {
+        if (error instanceof TextEditError) throw error;
+        if (file && /text_font_import/.test(String(error))) {
+          throw new TextEditError('No se pudo cargar esa fuente. Usa un archivo TTF u OTF que permita incrustación.');
+        }
+        if (keepFace && /text_edit.*(?:glyph|requires? .*font|source .*face)/i.test(String(error))) return undefined;
+        throw error;
+      }
+    };
+    let result = await attempt(keepFace ? fontPath : undefined);
+    if (keepFace && !fontPath && !result?.matches) {
+      const [catalog] = await runScript([{ tool: 'text_font_files', args: {} }]);
+      const installed = catalog?.fonts?.find((font: { font: string; path: string }) => faceName(font.font) === source);
+      if (installed) result = await attempt(installed.path);
+    }
+    if (keepFace && !result?.matches) throw fontError();
+    if (lineWidth !== undefined && newText.trim() && (!result?.row || result.row.extent > lineWidth + 0.25)) {
+      throw new TextEditError('El texto no cabe en una sola línea. Acórtalo o reduce el tamaño en Formato.');
+    }
+    if (preview) return await preview(output);
+    await replaceFile(output, pdfPath);
+  } finally {
+    await Promise.all((fontPath ? [output, fontPath] : [output]).map(file => fs.promises.rm(file, { force: true })));
+  }
 }
+
+export class TextEditError extends Error {}
 
 /**
  * Add a new text element to a page
