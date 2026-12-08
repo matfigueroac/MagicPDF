@@ -20,7 +20,7 @@ type TextDraft = {
   page: number;
   text: string;
   style: TextStyle;
-  fontFile?: { name: string; base64: string };
+  fontFiles?: { name: string; base64: string }[];
 } & (
   | { paragraph: ParagraphInfo; appearance: TextAppearance; click?: [number, number]; lineWidth?: number }
   | { at: [number, number]; width: number }
@@ -219,7 +219,7 @@ function useTextPreview(view: PDFPageView, filename: string, draft: ParagraphDra
     const request = new AbortController();
     const update = async () => {
       const result = await previewTextEdit(filename, draft.page, draft.paragraph.paragraph, draft.text,
-        { ...draft.style, lineWidth: draft.lineWidth, sourceFont: draft.style.font ? undefined : draft.fontFile?.base64 },
+        { ...draft.style, lineWidth: draft.lineWidth, sourceFont: draft.style.font ? undefined : draft.fontFiles?.map(file => file.base64) },
         draft.paragraph.text, request.signal);
       if (request.signal.aborted) return;
       if (result) setPrepared({ bytes: result, draft });
@@ -693,7 +693,7 @@ export function EditorView({ document: doc, viewer, bus, currentPage, panning, o
     }
     return run(() => "paragraph" in draft
       ? editText(doc.filename, draft.page, draft.paragraph.paragraph, draft.text,
-        { ...draft.style, lineWidth: draft.lineWidth, sourceFont: draft.style.font ? undefined : draft.fontFile?.base64 },
+        { ...draft.style, lineWidth: draft.lineWidth, sourceFont: draft.style.font ? undefined : draft.fontFiles?.map(file => file.base64) },
         draft.paragraph.text)
       : addText(doc.filename, draft.page, draft.text, draft.at, { ...draft.style, width: draft.width }));
   };
@@ -726,24 +726,29 @@ export function EditorView({ document: doc, viewer, bus, currentPage, panning, o
       setDraft({ ...draft, style: { ...draft.style, ...style } });
     }
   };
-  const loadSourceFont = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.currentTarget.files?.[0];
+  const loadSourceFonts = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
-    if (!file || !draft || !("paragraph" in draft)) return;
-    if (file.size > 9 * 1024 * 1024) {
-      setError("La fuente debe tener un tamaño máximo de 9 MB.");
+    if (!files.length || !draft || !("paragraph" in draft)) return;
+    if (files.some(file => file.size > 9 * 1024 * 1024) ||
+        files.reduce((size, file) => size + file.size, 0) > 36 * 1024 * 1024) {
+      setError("Elige fuentes de hasta 9 MB cada una y 36 MB en total.");
       return;
     }
     const paragraph = draft.paragraph;
-    const reader = new FileReader();
-    reader.onerror = () => setError("No se pudo leer el archivo de fuente.");
-    reader.onload = () => {
-      const base64 = String(reader.result).split(",", 2)[1];
+    try {
+      const fontFiles = await Promise.all(files.map(file => new Promise<{ name: string; base64: string }>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(reader.error);
+        reader.onload = () => resolve({ name: file.name, base64: String(reader.result).split(",", 2)[1] });
+        reader.readAsDataURL(file);
+      })));
       setError("");
       setDraft(current => current && "paragraph" in current && current.paragraph === paragraph
-        ? { ...current, fontFile: { name: file.name, base64 } } : current);
-    };
-    reader.readAsDataURL(file);
+        ? { ...current, fontFiles } : current);
+    } catch {
+      setError("No se pudieron leer las fuentes seleccionadas.");
+    }
   };
   const applyImage = (action: Parameters<typeof editImage>[3]) => {
     if (!image) return;
@@ -777,8 +782,8 @@ export function EditorView({ document: doc, viewer, bus, currentPage, panning, o
       </select>
     </label>
     {"paragraph" in draft && !draft.style.font && <label className="pdf-source-font">
-      {draft.fontFile?.name ?? "Cargar fuente original"}
-      <input type="file" aria-label="Cargar fuente original" accept=".ttf,.otf" disabled={saving} onChange={loadSourceFont} />
+      {draft.fontFiles?.map(file => file.name).join(", ") ?? "Cargar fuentes originales"}
+      <input type="file" aria-label="Cargar fuente original" accept=".ttf,.otf" multiple disabled={saving} onChange={loadSourceFonts} />
     </label>}
     <label>Tamaño
       <input type="number" min={1} max={500} step="any" disabled={saving}

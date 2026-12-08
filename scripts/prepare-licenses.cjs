@@ -90,6 +90,11 @@ for (const [title, directory] of [
     .map(file => `${file}\n${fs.readFileSync(path.join(absolute, file), 'utf8').trimEnd()}`);
   sections.push([title, ...notices].join('\n\n'));
 }
+sections.push([
+  'Liberation Fonts 2.1.5 (SIL Open Font License 1.1)',
+  'https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5',
+  fs.readFileSync(path.join(root, 'assets/fonts/liberation/LICENSE'), 'utf8').trimEnd(),
+].join('\n\n'));
 
 const intro = [
   'MagicPDF Pro | Licencias de terceros',

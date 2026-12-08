@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import path from 'path';
 import { randomUUID } from 'node:crypto';
 import fs from 'fs';
+import { bundledFacePath, embeddedFaces, faceName, openSourceFaces } from './font-recovery';
 const { replaceFile } = require('../electron/atomic-save.cjs');
 
 export function getAppPaths() {
@@ -246,12 +247,34 @@ export async function editImage(
  * Edit/replace an existing paragraph
  */
 type TextEditOptions = {
-  font?: string; size?: number; color?: string; bold?: boolean; italic?: boolean; lineWidth?: number; sourceFont?: Buffer;
+  font?: string; size?: number; color?: string; bold?: boolean; italic?: boolean; lineWidth?: number; sourceFonts?: Buffer[];
 };
 type EditedRun = { text: string; font?: string; rect: ParagraphInfo['rect'] };
+type FontImport = { face?: string; file: string };
+type FontCandidates = Map<string, (string | Buffer)[]>;
 
-function faceName(font?: string) {
-  return font?.replace(/^[A-Z]{6}\+/, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace(/regular$/, '');
+type InstalledFace = { font: string; path: string };
+let installedFontScan: { expires: number; result: Promise<InstalledFace[]> } | undefined;
+
+async function installedFaces(faces: Set<string>) {
+  if (!installedFontScan || installedFontScan.expires <= Date.now()) {
+    installedFontScan = {
+      expires: Date.now() + 120_000,
+      result: runScript([{ tool: 'text_font_files', args: {} }])
+        .then(([catalog]) => catalog?.fonts ?? [])
+        .catch(() => []),
+    };
+  }
+  const found: FontCandidates = new Map();
+  for (const { font, path } of await installedFontScan.result) {
+    const face = faceName(font);
+    if (!face || !faces.has(face)) continue;
+    const candidates = found.get(face) ?? [];
+    if (candidates.length >= 3) continue;
+    candidates.push(path);
+    found.set(face, candidates);
+  }
+  return found;
 }
 
 function editedRow(paragraph: ParagraphInfo, runs: EditedRun[], text: string, size: number) {
@@ -265,7 +288,7 @@ function editedRow(paragraph: ParagraphInfo, runs: EditedRun[], text: string, si
     Math.hypot(rect[0] - x1, rect[1] - y1), Math.hypot(rect[0] - x1, rect[3] - y2),
     Math.hypot(rect[2] - x2, rect[1] - y1), Math.hypot(rect[2] - x2, rect[3] - y2),
   );
-  const candidates: { runs: EditedRun[]; extent: number; distance: number }[] = [];
+  const candidates: { extent: number; distance: number }[] = [];
   for (const [start, first] of runs.entries()) {
     if (distance(first.rect) > size * 1.5) continue;
     let combined = first.text;
@@ -283,13 +306,31 @@ function editedRow(paragraph: ParagraphInfo, runs: EditedRun[], text: string, si
       }
       const value = normalize(combined);
       if (value === expected) {
-        candidates.push({ runs: runs.slice(start, end + 1), extent: high - low, distance: distance(first.rect) });
+        candidates.push({ extent: high - low, distance: distance(first.rect) });
         break;
       }
       if (!expected.startsWith(value)) break;
     }
   }
   return candidates.sort((a, b) => a.distance - b.distance)[0];
+}
+
+// PDFCraft can regroup and renumber paragraphs after an edit. Compare the
+// actual runs to detect font substitutions, including inside mixed paragraphs.
+function changedRuns(before: EditedRun[], after: EditedRun[]) {
+  const key = (run: EditedRun) => JSON.stringify([run.text, run.font, run.rect]);
+  const unchanged = new Map<string, number>();
+  for (const run of before) {
+    const id = key(run);
+    unchanged.set(id, (unchanged.get(id) ?? 0) + 1);
+  }
+  return after.filter(run => {
+    const id = key(run);
+    const count = unchanged.get(id);
+    if (!count) return true;
+    unchanged.set(id, count - 1);
+    return false;
+  });
 }
 
 export async function editParagraph<T>(
@@ -300,7 +341,7 @@ export async function editParagraph<T>(
   options: TextEditOptions,
   preview: ((file: string) => Promise<T>) | undefined = undefined,
 ): Promise<T | undefined> {
-  const { lineWidth, sourceFont, ...format } = options;
+  const { lineWidth, sourceFonts = [], ...format } = options;
   const editArgs: Record<string, any> = {
     doc: 1,
     page: pageNumber,
@@ -312,19 +353,26 @@ export async function editParagraph<T>(
 
   const directory = preview ? getAppPaths().tempDir : path.dirname(pdfPath);
   const output = path.join(directory, `.magicpdf-edit-${randomUUID()}.pdf`);
-  const fontPath = sourceFont ? path.join(getAppPaths().tempDir, `source-font-${randomUUID()}.ttf`) : undefined;
   const size = Math.max(paragraph.size || 1, format.size || 1);
   const source = faceName(paragraph.font);
-  const keepFace = Boolean(source && newText.trim() && !format.font &&
-    format.bold === undefined && format.italic === undefined);
-  const fontError = () => new TextEditError(
-    `La fuente ${paragraph.font?.replace(/^[A-Z]{6}\+/, '')} no incluye todas las letras. En Formato, carga la fuente original completa o elige otra fuente.`,
-  );
-  const stage = async (importPath?: string) => {
+  const keepFace = source && newText.trim() && !format.font &&
+    format.bold === undefined && format.italic === undefined;
+  const stagedFonts = new Map<Buffer, string>();
+  const importOffset = keepFace ? 2 : 1;
+  const originalFaces = (lines: Pick<LineInfo, 'line' | 'font'>[]) => {
+    const names = new Set(source ? [source] : []);
+    const lineIds = new Set(paragraph.lines);
+    for (const line of lines) {
+      const name = faceName(line.font);
+      if (name && lineIds.has(line.line)) names.add(name);
+    }
+    return names;
+  };
+  const stage = async (imports: FontImport[]) => {
     const steps = [
       { tool: 'doc_open', args: { path: pdfPath } },
       ...(keepFace ? [{ tool: 'text_lines', args: { doc: 1, page: pageNumber } }] : []),
-      ...(importPath ? [{ tool: 'text_font_import', args: { doc: 1, page: pageNumber, path: importPath } }] : []),
+      ...imports.map(({ file }) => ({ tool: 'text_font_import', args: { doc: 1, page: pageNumber, path: file } })),
       { tool: 'text_edit', args: editArgs },
       { tool: 'text_lines', args: { doc: 1, page: pageNumber } },
       preview
@@ -333,51 +381,107 @@ export async function editParagraph<T>(
       { tool: 'doc_close', args: { doc: 1, discard_changes: preview ? true : undefined } },
     ];
     const results = await runScript(steps);
-    const [edit, inspected, saved] = results.slice(-4);
+    const [, inspected, saved] = results.slice(-4);
     if (!Number.isFinite(saved?.bytes)) throw new Error('El motor no guardó el cambio de texto.');
+    const after: EditedRun[] = inspected?.lines ?? [];
     const row = newText.trim() && !/[\r\n]/.test(newText)
-      ? editedRow(paragraph, (inspected?.lines ?? []).filter((line: EditedRun) => line.rect), newText, size)
+      ? editedRow(paragraph, after.filter(line => line.rect), newText, size)
       : undefined;
-    if (importPath && faceName(results[keepFace ? 2 : 1]?.font) !== source) {
-      throw new TextEditError('El archivo cargado debe ser exactamente la fuente y el estilo originales.');
-    }
-    const originalFonts = new Set([source]);
-    if (keepFace) {
-      const lineIds = new Set(paragraph.lines);
-      for (const line of results[1]?.lines ?? []) {
-        if (lineIds.has(line.line)) originalFonts.add(faceName(line.font));
+    const before = results[1]?.lines ?? [];
+    const faces = originalFaces(before);
+    const rejected: string[] = [];
+    for (const [index, { face }] of imports.entries()) {
+      const imported = faceName(results[importOffset + index]?.font);
+      if (face === undefined && (!imported || !faces.has(imported))) {
+        throw new TextEditError('El archivo cargado debe ser exactamente la fuente y el estilo originales.');
       }
+      if (face !== undefined && imported !== face) rejected.push(face);
     }
-    const fonts = row?.runs.map(run => run.font) ?? [edit?.paragraph?.font];
-    return { row, matches: fonts.every(font => originalFonts.has(faceName(font))) };
+    const matches = rejected.length === 0 && (!keepFace || (Array.isArray(inspected?.lines) &&
+      changedRuns(before, after).every(run => faces.has(faceName(run.font) ?? ''))));
+    return { row, faces, matches, rejected };
   };
   try {
-    if (keepFace && fontPath) await fs.promises.writeFile(fontPath, sourceFont!, { flag: 'wx' });
-    const attempt = async (file?: string) => {
-      try { return await stage(file); }
-      catch (error) {
-        if (error instanceof TextEditError) throw error;
-        if (file && /text_font_import/.test(String(error))) {
-          throw new TextEditError('No se pudo cargar esa fuente. Usa un archivo TTF u OTF que permita incrustación.');
+    const stageFont = async (font: string | Buffer) => {
+      if (typeof font === 'string') return font;
+      const cached = stagedFonts.get(font);
+      if (cached) return cached;
+      const file = path.join(getAppPaths().tempDir, `source-font-${randomUUID()}.ttf`);
+      stagedFonts.set(font, file);
+      await fs.promises.writeFile(file, font, { flag: 'wx' });
+      return file;
+    };
+    const supplied: FontImport[] = [];
+    if (keepFace) {
+      for (const font of sourceFonts) supplied.push({ file: await stageFont(font) });
+    }
+    const selected = new Map<string, FontImport>();
+    const attempt = async () => {
+      while (true) {
+        const imports = [...supplied, ...selected.values()];
+        try {
+          const result = await stage(imports);
+          if (!result.rejected.length) return result;
+          for (const face of result.rejected) selected.delete(face);
+        } catch (error) {
+          const importStep = /step (\d+) \(text_font_import\)/i.exec(String(error));
+          if (importStep) {
+            const failed = imports[Number(importStep[1]) - 1 - importOffset];
+            if (failed?.face) {
+              selected.delete(failed.face);
+              continue;
+            }
+            throw new TextEditError('No se pudo cargar esa fuente. Usa un archivo TTF u OTF que permita incrustación.');
+          }
+          if (keepFace && /text_edit.*(?:glyph|requires? .*font|source .*face)/i.test(String(error))) return undefined;
+          throw error;
         }
-        if (keepFace && /text_edit.*(?:glyph|requires? .*font|source .*face)/i.test(String(error))) return undefined;
-        throw error;
       }
     };
-    let result = await attempt(keepFace ? fontPath : undefined);
-    if (keepFace && !fontPath && !result?.matches) {
-      const [catalog] = await runScript([{ tool: 'text_font_files', args: {} }]);
-      const installed = catalog?.fonts?.find((font: { font: string; path: string }) => faceName(font.font) === source);
-      if (installed) result = await attempt(installed.path);
+    let result = await attempt();
+    if (keepFace && !result?.matches) {
+      const faces = result?.faces ?? originalFaces(await getPageLines(pdfPath, pageNumber));
+      const bundled: FontCandidates = new Map();
+      for (const face of faces) {
+        const file = bundledFacePath(face);
+        if (file) bundled.set(face, [file]);
+      }
+      const recover = async (candidates: FontCandidates) => {
+        const rounds = Math.max(0, ...[...candidates.values()].map(fonts => fonts.length));
+        for (let index = 0; index < rounds; index++) {
+          for (const [face, fonts] of candidates) {
+            const font = fonts[index];
+            if (font) selected.set(face, { face, file: await stageFont(font) });
+          }
+          result = await attempt();
+          if (result?.matches) return true;
+        }
+        return false;
+      };
+      if (!(await recover(bundled)) &&
+          !(await recover(await embeddedFaces(pdfPath, faces))) &&
+          !(await recover(await installedFaces(faces)))) {
+        const remote = await Promise.all([...faces].map(async face => {
+          const fonts: Buffer[] = [];
+          for await (const font of openSourceFaces(face)) fonts.push(font);
+          return [face, fonts] as const;
+        }));
+        await recover(new Map(remote));
+      }
     }
-    if (keepFace && !result?.matches) throw fontError();
+    if (keepFace && !result?.matches) {
+      const detail = (result?.faces.size ?? 0) > 1
+        ? 'Las fuentes del bloque no incluyen todas las letras y falta alguna variante compatible.'
+        : `La fuente ${paragraph.font?.replace(/^[A-Z]{6}\+/, '')} no incluye todas las letras y no encontramos una copia compatible.`;
+      throw new TextEditError(`${detail} En Formato, carga las fuentes originales completas o elige otra fuente.`);
+    }
     if (lineWidth !== undefined && newText.trim() && (!result?.row || result.row.extent > lineWidth + 0.25)) {
       throw new TextEditError('El texto no cabe en una sola línea. Acórtalo o reduce el tamaño en Formato.');
     }
     if (preview) return await preview(output);
     await replaceFile(output, pdfPath);
   } finally {
-    await Promise.all((fontPath ? [output, fontPath] : [output]).map(file => fs.promises.rm(file, { force: true })));
+    await Promise.all([output, ...stagedFonts.values()].map(file => fs.promises.rm(file, { force: true })));
   }
 }
 

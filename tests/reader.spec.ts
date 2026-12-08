@@ -164,6 +164,123 @@ test('missing glyphs use the original full face supplied in Format', async ({pag
   }
 });
 
+test('editing recovers the exact full face from another page automatically', async ({request}) => {
+  const fixtures = path.join('tests', 'fixtures', 'edit-fonts');
+  const pdf = await PDFDocument.load(await fs.readFile(path.join(fixtures, 'subset.pdf')));
+  const key = PDFName.of;
+  const fonts = pdf.getPage(0).node.Resources()!.lookup(key('Font'), PDFDict);
+  const fullFont = fonts.lookup(key('original'), PDFDict).clone(pdf.context);
+  const fullName = key('MagicTestMono-Regular');
+  const cidFont = fullFont.lookup(key('DescendantFonts'), PDFArray).lookup(0, PDFDict).clone(pdf.context);
+  const descriptor = cidFont.lookup(key('FontDescriptor'), PDFDict).clone(pdf.context);
+  const fullBytes = await fs.readFile(path.join(fixtures, 'MagicTestMono-Regular.ttf'));
+  descriptor.set(key('FontName'), fullName);
+  descriptor.set(key('FontFile2'), pdf.context.register(pdf.context.flateStream(fullBytes, {Length1: fullBytes.length})));
+  cidFont.set(key('FontDescriptor'), pdf.context.register(descriptor));
+  cidFont.set(key('BaseFont'), fullName);
+  fullFont.set(key('BaseFont'), fullName);
+  fullFont.set(key('DescendantFonts'), pdf.context.obj([pdf.context.register(cidFont)]));
+  pdf.addPage().node.set(key('Resources'), pdf.context.obj({Font: {complete: pdf.context.register(fullFont)}}));
+  const uploaded = await request.post('/api/upload', {
+    multipart: { files: { name: 'embedded-font.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) } },
+  });
+  expect(uploaded.ok(), await uploaded.text()).toBe(true);
+  const { filename } = (await uploaded.json()).documents[0];
+  try {
+    const data = {filename, page: 1, paragraph: 1, text: 'Texto mono ZZ'};
+    const before = await (await request.get(`/api/download/${filename}`)).body();
+    const preview = await request.post('/api/edit-text-preview', { data });
+    expect(preview.ok(), `Preview HTTP ${preview.status()}`).toBe(true);
+    expect((await (await request.get(`/api/download/${filename}`)).body()).equals(before)).toBe(true);
+    const edited = await request.post('/api/edit-text', { data });
+    expect(edited.ok(), await edited.text()).toBe(true);
+    const saved = await PDFDocument.load(await (await request.get(`/api/download/${filename}`)).body());
+    const savedFonts = saved.getPage(0).node.Resources()!.lookup(key('Font'), PDFDict);
+    const names = savedFonts.entries().map(([, ref]) =>
+      saved.context.lookup(ref, PDFDict).lookup(key('BaseFont'), PDFName).decodeText());
+    expect(names).toContain('MagicTestMono-Regular');
+    expect(names).not.toContain('Courier');
+  } finally {
+    await fs.rm(path.join('storage/uploads', filename), { force: true });
+  }
+});
+
+test('multiline Liberation Sans edits recover the regular and bold faces offline', async ({page, request}) => {
+  let filename = '';
+  try {
+    await page.goto('/');
+    const uploaded = page.waitForResponse(response => response.url().endsWith('/api/upload'));
+    await page.locator('input[type=file]').first().setInputFiles(
+      path.join('tests', 'fixtures', 'edit-fonts', 'liberation-mixed.pdf'),
+    );
+    filename = (await (await uploaded).json()).documents[0].filename;
+    const original = await (await request.get(`/api/download/${filename}`)).body();
+    await page.getByRole('button', {name: 'Editar PDF', exact: true}).click();
+    await page.getByRole('button', {name: /Editar texto: Training:.*Languages:/s}).click();
+    const editor = page.getByRole('textbox', {name: 'Editar texto del PDF'});
+    const preview = page.waitForResponse(response => response.url().endsWith('/api/edit-text-preview'));
+    await editor.fill('Résumé: Solar design and operation\nLanguages: Español Ñü');
+    const draft = await preview;
+    expect(draft.ok(), draft.ok() ? undefined : await draft.text()).toBe(true);
+    await expect(page.locator('.pdf-inline-preview')).toBeVisible();
+    expect((await (await request.get(`/api/download/${filename}`)).body()).equals(original)).toBe(true);
+
+    const toolbar = page.getByRole('toolbar', {name: 'Cambios de texto'});
+    await toolbar.getByRole('button', {name: 'Formato'}).click();
+    const manualPreview = page.waitForResponse(response => response.url().endsWith('/api/edit-text-preview'));
+    const fontFolder = path.join('assets', 'fonts', 'liberation');
+    await page.getByLabel('Cargar fuente original').setInputFiles([
+      path.join(fontFolder, 'LiberationSans-Bold.ttf'),
+      path.join(fontFolder, 'LiberationSans-Regular.ttf'),
+    ]);
+    await expect(page.getByText('LiberationSans-Bold.ttf, LiberationSans-Regular.ttf', {exact: true})).toBeVisible();
+    const manual = await manualPreview;
+    expect(manual.ok(), manual.ok() ? undefined : await manual.text()).toBe(true);
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/edit-text'));
+    await toolbar.getByRole('button', {name: 'Aplicar texto', exact: true}).click();
+    const commit = await saved;
+    expect(commit.ok(), await commit.text()).toBe(true);
+    await expect(toolbar).toHaveCount(0);
+    await expect(page.locator('.textLayer')).toContainText('Español Ñü');
+    const { lines } = await (await request.get(`/api/lines/${filename}/1`)).json();
+    expect(lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({text: expect.stringContaining('Résumé:'), font: expect.stringMatching(/^(?:[A-Z]{6}\+)?LiberationSans-Bold$/)}),
+      expect.objectContaining({text: expect.stringContaining('Español Ñü'), font: expect.stringMatching(/^(?:[A-Z]{6}\+)?LiberationSans$/)}),
+      expect.objectContaining({text: 'Separate paragraph'}),
+    ]));
+    expect(lines.every((line: { font?: string }) => !line.font?.startsWith('Helvetica'))).toBe(true);
+  } finally {
+    await page.close();
+    if (filename) await fs.rm(path.join('storage/uploads', filename), { force: true });
+  }
+});
+
+test('mixed-family edits recover each exact face from different sources', async ({request}) => {
+  const uploaded = await request.post('/api/upload', {
+    multipart: { files: { name: 'mixed-sources.pdf', mimeType: 'application/pdf', buffer: await fs.readFile(
+      path.join('tests', 'fixtures', 'edit-fonts', 'mixed-sources.pdf'),
+    ) } },
+  });
+  expect(uploaded.ok(), await uploaded.text()).toBe(true);
+  const { filename } = (await uploaded.json()).documents[0];
+  try {
+    const data = {filename, page: 1, paragraph: 1, text: 'Résumé: Texto mono\nNotes: Texto mono ZZ'};
+    const before = await (await request.get(`/api/download/${filename}`)).body();
+    const preview = await request.post('/api/edit-text-preview', { data });
+    expect(preview.ok(), `Preview HTTP ${preview.status()}`).toBe(true);
+    expect((await (await request.get(`/api/download/${filename}`)).body()).equals(before)).toBe(true);
+    const saved = await request.post('/api/edit-text', { data });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    const { lines } = await (await request.get(`/api/lines/${filename}/1`)).json();
+    expect(lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({text: expect.stringContaining('Résumé:'), font: 'LiberationSans-Bold'}),
+      expect.objectContaining({text: 'ZZ', font: 'MagicTestMono-Regular'}),
+    ]));
+  } finally {
+    await fs.rm(path.join('storage/uploads', filename), { force: true });
+  }
+});
+
 test('native PDF caret follows glyph positions for click, delete and insertion', async ({page}) => {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.TimesRomanBold);

@@ -1,7 +1,7 @@
 {
   "name": "magic-pdf",
   "private": true,
-  "version": "1.12.15",
+  "version": "1.12.17",
   "description": "MagicPDF Pro Studio — The Modern PDF Workbench",
   "author": "MagicPDF",
   "license": "MIT",
@@ -60,6 +60,10 @@
       {
         "from": "dist-pdfcraft",
         "to": "bin"
+      },
+      {
+        "from": "assets/fonts/liberation",
+        "to": "fonts/liberation"
       }
     ],
     "win": {

@@ -339,18 +339,25 @@ app.post(['/api/edit-text', '/api/edit-text-preview'], async (req, res) => {
       return res.status(409).json({ error: 'El párrafo cambió. Cancela este borrador y vuelve a seleccionar el texto.' });
     }
 
-    let fontBytes: Buffer | undefined;
-    if (sourceFont !== undefined) {
-      if (typeof sourceFont !== 'string' || sourceFont.length > 12 * 1024 * 1024) {
+    const suppliedFonts = sourceFont === undefined ? [] : Array.isArray(sourceFont) ? sourceFont : [sourceFont];
+    const sourceFonts: Buffer[] = [];
+    let encodedBytes = 0;
+    for (const encoded of suppliedFonts) {
+      if (typeof encoded !== 'string' || encoded.length > 12 * 1024 * 1024) {
         return res.status(400).json({ error: 'La fuente debe ser un archivo TTF u OTF de hasta 9 MB.' });
       }
-      fontBytes = Buffer.from(sourceFont, 'base64');
+      encodedBytes += encoded.length;
+      if (encodedBytes > 48 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Las fuentes deben pesar hasta 36 MB en total.' });
+      }
+      const fontBytes = Buffer.from(encoded, 'base64');
       if (fontBytes.length < 12 ||
           (fontBytes.readUInt32BE(0) !== 0x00010000 && fontBytes.toString('ascii', 0, 4) !== 'OTTO')) {
         return res.status(400).json({ error: 'Selecciona un archivo de fuente TTF u OTF válido.' });
       }
+      sourceFonts.push(fontBytes);
     }
-    const options = { font, size, color, bold, italic, lineWidth, sourceFont: fontBytes };
+    const options = { font, size, color, bold, italic, lineWidth, sourceFonts };
     if (preview) {
       const bytes = await editParagraph(filePath, page, current, text, options, async file => {
         const scene = await readerScene(file, false);

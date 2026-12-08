@@ -136,7 +136,7 @@ type TextEditOptions = {
   bold?: boolean;
   italic?: boolean;
   lineWidth?: number;
-  sourceFont?: string;
+  sourceFont?: string | string[];
 };
 
 async function requestTextEdit(
