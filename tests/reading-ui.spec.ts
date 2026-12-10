@@ -112,6 +112,7 @@ test("one toolbar, real mouse selection, highlight and underline without edit mo
     await expect(page.locator(".workspace-bar")).toHaveCount(1);
     await expect(page.locator(".reader-toolbar,.pro-toolbar")).toHaveCount(0);
     await expect(page.getByLabel("Páginas del documento")).toHaveCount(0);
+    await page.getByLabel('Opciones de lectura', { exact: true }).click();
     await expect(page.locator('.workspace-bar').getByLabel('Color de lectura')).toBeVisible();
     await expect(page.getByLabel('Color de lectura')).toHaveCount(1);
     await page.getByLabel('Color de lectura').selectOption('night');

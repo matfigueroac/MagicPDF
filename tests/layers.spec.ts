@@ -172,6 +172,7 @@ test("layers panel selects, renames and controls inherited visibility, persists 
     )).toBeTruthy();
     const canvas = await page.locator(".reader canvas").first().elementHandle(),
       baseline = loads;
+    await page.getByLabel("Herramientas", { exact: true }).click();
     await page.getByRole("button", { name: "Capas", exact: true }).click();
     await expect(panel).toBeVisible();
     expect(
@@ -320,6 +321,7 @@ test("layers panel selects, renames and controls inherited visibility, persists 
       .click();
     await upload(downloaded, "layers-roundtrip-test.pdf");
     await expect(page.locator("g[data-annotation-id]")).toHaveCount(1);
+    await page.getByLabel("Herramientas", { exact: true }).click();
     await page.getByRole("button", { name: "Capas", exact: true }).click();
     await expect(itemName(G)).toHaveText("Firma y marco");
     await expect(itemName(C)).toHaveText("Sello de revisión");

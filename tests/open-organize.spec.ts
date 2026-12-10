@@ -35,6 +35,23 @@ test('organizar desde Inicio conserva orden, giro e historial del PDF', async ({
     await page.getByRole('button', { name: 'Deshacer', exact: true }).click();
     await expect(page.getByText('4 de 4 páginas activas')).toBeVisible();
     expect(await readPages()).toEqual([[301, 0], [302, 0], [303, 0], [304, 0]]);
+
+    const select = (n: number) => page.getByRole('button', { name: 'Seleccionar página ' + n, exact: true });
+    await select(2).click();
+    await select(3).click({ modifiers: ['Shift'] });
+    await page.getByRole('button', { name: 'Eliminar selección' }).click();
+    await expect(page.getByText('2 de 4 páginas activas')).toBeVisible();
+    await page.getByRole('button', { name: 'Restaurar selección' }).click();
+    await expect(apply).toBeDisabled();
+    await page.getByRole('button', { name: 'Girar selección' }).click();
+    await page.getByTitle('Deshacer cambio pendiente').click();
+    await expect(apply).toBeDisabled();
+    await page.getByTitle('Rehacer cambio pendiente').click();
+    await expect(apply).toBeEnabled();
+    if (process.env.MAGICPDF_CAPTURE) await page.screenshot({ path: 'work/organizer-113.png' });
+    await apply.click();
+    await expect(apply).toBeDisabled();
+    expect(await readPages()).toEqual([[301, 0], [302, 90], [303, 90], [304, 0]]);
   } finally {
     await page.close();
     await expect.poll(async () => {

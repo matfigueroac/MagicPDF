@@ -1,17 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { ReaderSearch } from "./ReaderSearch";
 import { ToolbarPortal } from "./ToolbarPortal";
 import { AnnotationWorkspace } from "./AnnotationWorkspace";
-import { EditorView } from "./EditorView";
 import type { DrawingAnnotation, DrawingKind } from "../types/annotations";
 import { recognizePages, writeAnnotation } from "../api/client";
-import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import {
+  getDocument,
   EventBus,
   PDFViewer,
   PDFLinkService,
   PDFFindController,
-} from "pdfjs-dist/web/pdf_viewer.mjs";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+} from "../api/pdfViewer";
 import "pdfjs-dist/web/pdf_viewer.css";
 import {
   ChevronLeft,
@@ -32,7 +31,11 @@ import {
   Copy,
 } from "lucide-react";
 import type { PdfDocument } from "../types";
-GlobalWorkerOptions.workerSrc = workerUrl;
+
+const EditorView = lazy(() =>
+  import("./EditorView").then(({ EditorView }) => ({ default: EditorView })),
+);
+
 type ReadingPosition = {
   page: number;
   scale: string;
@@ -123,11 +126,10 @@ export function ViewerView({
     const timer = setTimeout(() => setNotice(""), 3500);
     return () => clearTimeout(timer);
   }, [notice]);
-  const [query, setQuery] = useState(""),
-    [searchOpen, setSearchOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
-  const [matches, setMatches] = useState({ current: 0, total: 0 }),
-    [zoom, setZoom] = useState(100);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const [zoom, setZoom] = useState(100);
   const [selection, setSelection] = useState<TextSelection | null>(null);
   const annotating = useRef(false);
   const [color, setColor] = useState(() =>
@@ -253,15 +255,6 @@ export function ViewerView({
     bus.on("scalechanging", ({ scale }: { scale: number }) => {
       if (!disposed) setZoom(Math.round(scale * 100));
     });
-    const counts = ({
-      matchesCount,
-    }: {
-      matchesCount: { current: number; total: number };
-    }) => {
-      if (!disposed && matchesCount) setMatches(matchesCount);
-    };
-    bus.on("updatefindmatchescount", counts);
-    bus.on("updatefindcontrolstate", counts);
     const task = getDocument({
       url: `/api/reader-file/${encodeURIComponent(doc.filename)}?v=${doc.revision || 0}`,
       isEvalSupported: false,
@@ -361,10 +354,11 @@ export function ViewerView({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
         setSearchOpen(true);
-        setTimeout(() => searchInput.current?.focus(), 0);
+        searchInput.current?.select();
       }
       if (e.key === "Escape") {
         setDrawingMode(null);
+        if (searchInput.current) searchButton.current?.focus();
         setSearchOpen(false);
         setFocus(false);
         window.getSelection()?.removeAllRanges();
@@ -374,22 +368,6 @@ export function ViewerView({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  const find = (again = false, previous = false) =>
-    engine.current?.bus.dispatch("find", {
-      source: null,
-      type: again ? "again" : "",
-      query,
-      caseSensitive: false,
-      entireWord: false,
-      highlightAll: true,
-      findPrevious: previous,
-      matchDiacritics: false,
-    });
-  useEffect(() => {
-    if (!ready) return;
-    const timer = setTimeout(() => find(), 200);
-    return () => clearTimeout(timer);
-  }, [query, ready]);
   useEffect(() => {
     let active = true;
     setScanned(false);
@@ -592,24 +570,14 @@ export function ViewerView({
           </button>
           </>}
           <div id="drawing-controls" className="drawing-controls" style={editing ? { display: "none" } : undefined} />
-          <button
-            title="Mover la página"
-            aria-label="Mover página"
-            aria-pressed={hand}
-            onClick={() => choose(editing && hand ? "select" : "hand")}
-          >
-            <Hand size={17} />
-          </button>
         </div>
         <span className="bar-divider" />
         <button
           title="Buscar en el PDF (Ctrl+F)"
           aria-label="Buscar"
+          ref={searchButton}
           aria-pressed={searchOpen}
-          onClick={() => {
-            setSearchOpen((v) => !v);
-            setTimeout(() => searchInput.current?.focus(), 0);
-          }}
+          onClick={() => setSearchOpen(v => !v)}
         >
           <Search size={17} />
         </button>
@@ -638,6 +606,35 @@ export function ViewerView({
             <Settings2 size={17} />
           </summary>
           <div className="workspace-dropdown">
+            <label title="Al volver al día se restaura blanco o sepia">
+              Color del papel
+              <select
+                aria-label="Color de lectura"
+                value={mode}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  if (next === "night") onThemeChange("dark");
+                  else {
+                    setDayPaper(next);
+                    remember("magicpdf.reading", next);
+                    onThemeChange("light");
+                  }
+                }}
+              >
+                <option value="normal">Blanco</option>
+                <option value="sepia">Sepia</option>
+                <option value="night">Noche</option>
+              </select>
+            </label>
+            <hr />
+            <button aria-pressed={hand} onClick={event => {
+              choose(hand ? "select" : "hand");
+              const menu = event.currentTarget.closest("details");
+              menu?.removeAttribute("open");
+              menu?.querySelector("summary")?.focus();
+            }}>
+              <Hand size={15} /> Mover página
+            </button>
             <div className="menu-section">Color de anotación</div>
             <div className="annotation-colors">
               {["#fde047", "#86efac", "#93c5fd", "#f9a8d4", "#6366f1"].map(
@@ -724,69 +721,15 @@ export function ViewerView({
           window.getSelection()?.removeAllRanges();
         }}
       />
-      <ToolbarPortal id="reading-controls">
-        <label
-          className="paper-mode"
-          title="El modo noche oscurece el papel; al volver al día se restaura blanco o sepia"
-        >
-          <span>Papel</span>
-          <select
-            aria-label="Color de lectura"
-            value={mode}
-            onChange={(event) => {
-              const next = event.target.value;
-              if (next === "night") onThemeChange("dark");
-              else {
-                setDayPaper(next);
-                remember("magicpdf.reading", next);
-                onThemeChange("light");
-              }
-            }}
-          >
-            <option value="normal">Blanco</option>
-            <option value="sepia">Sepia</option>
-            <option value="night">Noche</option>
-          </select>
-        </label>
-      </ToolbarPortal>
       {searchOpen && (
-        <div className="reader-search search-floating">
-          <Search size={15} />
-          <input
-            ref={searchInput}
-            aria-label="Buscar texto"
-            placeholder="Buscar en el documento…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") find(true, e.shiftKey);
-            }}
-          />
-          <span aria-live="polite">
-            {matches.current} / {matches.total}
-          </span>
-          <button
-            aria-label="Coincidencia anterior"
-            onClick={() => find(true, true)}
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            aria-label="Siguiente coincidencia"
-            onClick={() => find(true)}
-          >
-            <ChevronRight size={16} />
-          </button>
-          <button
-            aria-label="Cerrar búsqueda"
-            onClick={() => {
-              setSearchOpen(false);
-              setQuery("");
-            }}
-          >
-            <X size={16} />
-          </button>
-        </div>
+        <ReaderSearch
+          bus={ready ? engine.current?.bus : undefined}
+          input={searchInput}
+          onClose={() => {
+            setSearchOpen(false);
+            searchButton.current?.focus();
+          }}
+        />
       )}
       {marksOpen && (
         <div className="reader-search reader-bookmarks bookmarks-floating">
@@ -925,17 +868,19 @@ export function ViewerView({
           <div ref={pages} className="pdfViewer" />
         </div>
         {editing && ready && engine.current?.viewer.pdfDocument && (
-          <EditorView
-            key={doc.revision || 0}
-            document={doc}
-            viewer={engine.current.viewer}
-            bus={engine.current.bus}
-            currentPage={currentPage}
-            panning={hand}
-            onSelectTool={() => choose("select")}
-            onDocumentUpdated={onDocumentUpdated}
-            onNotice={setNotice}
-          />
+          <Suspense fallback={<div className="reader-toast reader-notice" role="status">Cargando editor…</div>}>
+            <EditorView
+              key={doc.revision || 0}
+              document={doc}
+              viewer={engine.current.viewer}
+              bus={engine.current.bus}
+              currentPage={currentPage}
+              panning={hand}
+              onSelectTool={() => choose("select")}
+              onDocumentUpdated={onDocumentUpdated}
+              onNotice={setNotice}
+            />
+          </Suspense>
         )}
       </div>
       <footer className="reader-footer">

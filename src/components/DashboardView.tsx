@@ -1,6 +1,7 @@
 import { useEffect, useState, type DragEvent } from "react";
-import { ArrowRight, FilePlus2, FileText, FolderOpen, Layers, Lock, PenTool, Scissors, ShieldCheck } from "lucide-react";
-import type { PdfDocument, ToolType, ViewMode } from "../types";
+import { ArrowRight, Clock3, FilePlus2, FileText, FolderOpen, Layers, Lock, PenTool, Scissors, ShieldCheck } from "lucide-react";
+import { DocumentName } from "./DocumentName";
+import type { PdfDocument, RecentPdf, ToolType, ViewMode } from "../types";
 
 interface DashboardViewProps {
   onFilesSelected: (files: File[]) => void;
@@ -9,6 +10,7 @@ interface DashboardViewProps {
   onNavigate: (mode: ViewMode, tool?: ToolType) => void;
   isUploading: boolean;
   onOpenClick: () => void;
+  onOpenRecent: (file: string) => void;
 }
 
 const tools = [
@@ -26,10 +28,18 @@ function formatSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function DashboardView({ documents, onSelectDoc, onFilesSelected, onNavigate, isUploading, onOpenClick }: DashboardViewProps) {
+export function DashboardView({ documents, onSelectDoc, onFilesSelected, onNavigate, isUploading, onOpenClick, onOpenRecent }: DashboardViewProps) {
   const [dragging, setDragging] = useState(false);
+  const [recent, setRecent] = useState<RecentPdf[]>([]);
   const [copies, setCopies] = useState<{filename:string; name:string; size:number}[]>([]);
   const [recoveryError, setRecoveryError] = useState("");
+  useEffect(() => {
+    let current = true;
+    void window.electronAPI?.listRecentFiles?.().then(files => {
+      if (current) setRecent(files);
+    }).catch(() => console.warn("No se pudieron consultar los PDF recientes."));
+    return () => { current = false; };
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -61,25 +71,27 @@ export function DashboardView({ documents, onSelectDoc, onFilesSelected, onNavig
 
   return (
     <section aria-labelledby="dashboard-heading" className="dashboard flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-5xl px-6 py-8 lg:py-10">
+      <div className="mx-auto max-w-5xl px-6 py-8 lg:py-11">
         <h1 id="dashboard-heading" className="text-3xl font-bold tracking-tight text-gray-900 dark:text-white">Área de trabajo</h1>
-        <p className="mt-2 mb-5 flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
+        <p className="mt-2 mb-6 flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
           <ShieldCheck size={16} aria-hidden="true" /> Tus documentos se procesan en este equipo.
         </p>
         <div
           onDragOver={event => { event.preventDefault(); setDragging(true); }}
           onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
           onDrop={drop}
-          className={`rounded-xl border-2 border-dashed ${dragging ? "border-indigo-500 bg-indigo-500/10" : "border-gray-300 dark:border-gray-600 bg-white dark:bg-magic-card"}`}
+          data-dragging={dragging}
+          className="dashboard-drop flex flex-col gap-5 rounded-2xl p-5 sm:flex-row sm:items-center sm:p-6"
         >
-          <button type="button" onClick={onOpenClick} disabled={isUploading} aria-busy={isUploading}
-            className="group flex w-full items-center gap-4 rounded-xl p-6 text-left transition-colors hover:bg-indigo-500/5 disabled:cursor-wait">
-            <span className="rounded-xl bg-indigo-600 p-3 text-white"><FolderOpen size={26} /></span>
-            <span className="flex-1">
-              <strong className="block text-xl">{isUploading ? "Abriendo PDF…" : "Abrir PDF"}</strong>
-              <span className="block mt-1 text-sm text-gray-600 dark:text-gray-300">Selecciona uno o más archivos o arrástralos aquí.</span>
-            </span>
-            <kbd className="rounded-md border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs">Ctrl+O</kbd>
+          <span className="dashboard-drop-icon self-start rounded-xl p-3 sm:self-auto" aria-hidden="true"><FolderOpen size={24} /></span>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-lg font-semibold">{dragging ? "Suelta los PDF aquí" : "Arrastra tus PDF aquí"}</h2>
+            <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">Puedes abrir varios archivos a la vez.</p>
+          </div>
+          <button id="dashboard-open-pdf" type="button" onClick={onOpenClick} disabled={isUploading} aria-busy={isUploading}
+            className="flex min-h-11 items-center justify-center gap-3 self-start rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:cursor-wait sm:self-auto">
+            {isUploading ? "Abriendo PDF…" : "Abrir PDF"}
+            <kbd aria-hidden="true" className="rounded border border-white/30 px-1.5 py-0.5 text-[11px] font-normal">Ctrl+O</kbd>
           </button>
         </div>
 
@@ -102,16 +114,37 @@ export function DashboardView({ documents, onSelectDoc, onFilesSelected, onNavig
             <h2 id="open-heading" className="mb-3 text-lg font-semibold">Documentos abiertos ({documents.length})</h2>
             <div className="grid gap-2 md:grid-cols-2">
               {documents.map(doc => (
-                <button type="button" key={doc.id} onClick={() => onSelectDoc(doc)}
+                <button type="button" key={doc.id} aria-label={doc.name} title={doc.name}
+                  aria-describedby={`open-document-details-${doc.id}`} onClick={() => onSelectDoc(doc)}
                   className="flex min-w-0 items-center gap-3 rounded-lg border border-gray-200 dark:border-magic-border bg-white dark:bg-magic-card px-4 py-3 text-left hover:border-indigo-500">
-                  <FileText size={19} className="shrink-0 text-indigo-600 dark:text-indigo-300" />
-                  <span className="min-w-0 flex-1"><strong className="block truncate text-sm" title={doc.name}>{doc.name}</strong>
-                    <span className="text-xs text-gray-600 dark:text-gray-300">{doc.pages} {doc.pages === 1 ? "página" : "páginas"} · {formatSize(doc.size)}</span>
+                  <FileText size={19} aria-hidden="true" className="shrink-0 text-indigo-600 dark:text-indigo-300" />
+                  <span className="min-w-0 flex-1">
+                    <strong className="block text-sm"><DocumentName name={doc.name} /></strong>
+                    <span id={`open-document-details-${doc.id}`} className="text-xs text-gray-600 dark:text-gray-300">{doc.pages} {doc.pages === 1 ? "página" : "páginas"} · {formatSize(doc.size)}</span>
                   </span>
-                  <ArrowRight size={15} />
+                  <ArrowRight size={15} aria-hidden="true" className="shrink-0" />
                 </button>
               ))}
             </div>
+          </section>
+        )}
+
+        {recent.length > 0 && (
+          <section className="mt-7" aria-labelledby="recent-heading">
+            <h2 id="recent-heading" className="mb-3 text-lg font-semibold">Archivos recientes</h2>
+            <ul role="list" className="grid gap-2 md:grid-cols-2">
+              {recent.map(file => (
+                <li key={file.path} className="min-w-0">
+                  <button type="button" aria-label={file.name} aria-description={file.path} title={file.path}
+                    onClick={() => onOpenRecent(file.path)} disabled={isUploading}
+                    className="flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg border border-gray-200 bg-white px-4 py-2 text-left text-sm hover:border-indigo-500 disabled:cursor-wait dark:border-magic-border dark:bg-magic-card dark:hover:border-indigo-400">
+                    <Clock3 size={17} aria-hidden="true" className="shrink-0 text-gray-500 dark:text-gray-400" />
+                    <DocumentName name={file.name} />
+                    <ArrowRight size={15} aria-hidden="true" className="shrink-0" />
+                  </button>
+                </li>
+              ))}
+            </ul>
           </section>
         )}
 
@@ -120,13 +153,13 @@ export function DashboardView({ documents, onSelectDoc, onFilesSelected, onNavig
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {tools.map(item => (
               <button type="button" key={item.title} onClick={() => onNavigate(item.view, item.tool)} disabled={isUploading}
-                className="group rounded-xl border border-gray-200 dark:border-magic-border bg-white dark:bg-magic-card p-4 text-left hover:border-indigo-500 transition-colors">
-                <span className="flex items-center justify-between">
-                  <span className={`rounded-lg p-2 ${item.color}`}><item.icon size={19} /></span>
-                  <ArrowRight size={15} className="text-gray-500 dark:text-gray-400 group-hover:text-indigo-500" />
+                className="group flex min-h-24 items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 text-left transition-colors hover:border-indigo-500 dark:border-magic-border dark:bg-magic-card dark:hover:border-indigo-400">
+                <span className={`shrink-0 rounded-lg p-2.5 ${item.color}`} aria-hidden="true"><item.icon size={19} /></span>
+                <span className="min-w-0 flex-1 self-center">
+                  <strong className="block text-sm">{item.title}</strong>
+                  <span className="mt-1 block text-xs leading-relaxed text-gray-600 dark:text-gray-300">{item.description}</span>
                 </span>
-                <strong className="block mt-3 text-sm">{item.title}</strong>
-                <span className="block mt-1 text-xs leading-relaxed text-gray-600 dark:text-gray-300">{item.description}</span>
+                <ArrowRight size={15} aria-hidden="true" className="shrink-0 self-center text-gray-500 group-hover:text-indigo-500 dark:text-gray-400" />
               </button>
             ))}
           </div>

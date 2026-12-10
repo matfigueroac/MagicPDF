@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { FileText, Plus, X } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
+import { ChevronDown, FileText, X } from "lucide-react";
+import { DocumentName } from "./DocumentName";
 import type { PdfDocument } from "../types";
 
 interface DocumentTabsProps {
@@ -7,39 +8,37 @@ interface DocumentTabsProps {
   activeDoc: PdfDocument | null;
   onSelectDoc: (doc: PdfDocument) => void;
   onCloseDoc: (id: string) => Promise<void>;
-  onOpen: () => void;
 }
 
 export function DocumentTabs(p: DocumentTabsProps) {
-  const appVersion = window.electronAPI?.appVersion ?? __APP_VERSION__;
   const tabs = useRef<HTMLDivElement>(null);
   const closingButton = useRef<HTMLButtonElement | null>(null);
+  const focusSelected = useRef<string | null>(null);
+  const activeId = p.activeDoc?.id;
   useLayoutEffect(() => {
-    if (!closingButton.current || closingButton.current.isConnected) return;
-    closingButton.current = null;
-    const target = tabs.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
-      ?? tabs.current?.parentElement?.querySelector<HTMLButtonElement>(".new-document-tab");
-    target?.focus();
-  }, [p.documents]);
-  useEffect(() => {
-    tabs.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({
-      block: "nearest",
-      inline: "nearest",
-    });
-  }, [p.activeDoc?.id]);
+    const selected = tabs.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    const revealSelected = () => selected?.closest('.document-tab')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    revealSelected();
+    if ((focusSelected.current && focusSelected.current === activeId) || (closingButton.current && !closingButton.current.isConnected)) {
+      focusSelected.current = null;
+      closingButton.current = null;
+      (selected ?? document.getElementById("dashboard-open-pdf"))?.focus({ preventScroll: true });
+    }
+    if (!tabs.current) return;
+    const observer = new ResizeObserver(revealSelected);
+    observer.observe(tabs.current);
+    return () => observer.disconnect();
+  }, [activeId, p.documents]);
 
   const closeTab = async (id: string, button: HTMLButtonElement) => {
     closingButton.current = button;
     await p.onCloseDoc(id);
   };
 
+  if (!p.documents.length) return null;
+
   return (
-    <div
-      className={`document-titlebar${window.electronAPI ? " desktop-titlebar" : ""}`}
-    >
-      <span className="titlebar-brand" title={`MagicPDF Pro Lite ${appVersion}`}>
-        MagicPDF <span className="titlebar-version">{appVersion}</span>
-      </span>
+    <div className="document-switcher">
       <div
         ref={tabs}
         className="document-tabs"
@@ -51,13 +50,14 @@ export function DocumentTabs(p: DocumentTabsProps) {
             className="document-tab"
             key={doc.id}
             role="presentation"
-            data-active={doc.id === p.activeDoc?.id}
+            data-active={doc.id === activeId}
           >
             <button
               type="button"
               role="tab"
-              aria-selected={doc.id === p.activeDoc?.id}
-              tabIndex={doc.id === p.activeDoc?.id ? 0 : -1}
+              aria-selected={doc.id === activeId}
+              aria-label={doc.name}
+              tabIndex={doc.id === activeId ? 0 : -1}
               title={doc.name}
               onClick={() => p.onSelectDoc(doc)}
               onKeyDown={(event) => {
@@ -70,14 +70,13 @@ export function DocumentTabs(p: DocumentTabsProps) {
                 else if (event.key === "End") next = p.documents.length - 1;
                 else return;
                 event.preventDefault();
+                if (p.documents[next].id === activeId) return;
+                focusSelected.current = p.documents[next].id;
                 p.onSelectDoc(p.documents[next]);
-                tabs.current
-                  ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-                  [next]?.focus();
               }}
             >
               <FileText size={14} aria-hidden="true" />
-              <span>{doc.name}</span>
+              <DocumentName name={doc.name} />
             </button>
             <button
               type="button"
@@ -93,16 +92,32 @@ export function DocumentTabs(p: DocumentTabsProps) {
           </div>
         ))}
       </div>
-      <button
-        type="button"
-        className="new-document-tab"
-        onClick={p.onOpen}
-        aria-label="Abrir PDF"
-        title="Abrir PDF (Ctrl+O)"
-      >
-        <Plus size={18} aria-hidden="true" />
-      </button>
-      <div className="titlebar-drag-space" />
+      {p.documents.length > 1 && (
+        <details className="workspace-menu document-menu">
+          <summary aria-label="Cambiar de PDF" title="Cambiar de PDF">
+            <ChevronDown size={16} aria-hidden="true" />
+          </summary>
+          <div className="workspace-dropdown">
+            {p.documents.filter(doc => doc.id !== activeId).map(doc => (
+              <div className="document-menu-row" key={doc.id}>
+                <button type="button" aria-label={doc.name} title={doc.name} onClick={event => {
+                  const menu = event.currentTarget.closest("details");
+                  menu?.removeAttribute("open");
+                  menu?.querySelector("summary")?.focus();
+                  focusSelected.current = doc.id;
+                  p.onSelectDoc(doc);
+                }}>
+                  <FileText size={15} aria-hidden="true" /> <DocumentName name={doc.name} />
+                </button>
+                <button type="button" aria-label={`Cerrar ${doc.name}`} title={`Cerrar ${doc.name}`}
+                  onClick={event => { void closeTab(doc.id, event.currentTarget); }}>
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
     </div>
   );
 }

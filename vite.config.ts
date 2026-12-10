@@ -8,6 +8,18 @@ export default defineConfig({
   base: './',
   define: { __APP_VERSION__: JSON.stringify(version) },
   plugins: [react()],
+  build: {
+    target: 'es2022',
+    rollupOptions: {
+      output: {
+        // Keep the shared engine independent of reader and editor UI changes.
+        manualChunks: {
+          'pdf-core': ['pdfjs-dist'],
+          'pdf-viewer': ['pdfjs-dist/web/pdf_viewer.mjs'],
+        },
+      },
+    },
+  },
   server: {
     port: 5174,
     watch: {

@@ -10,6 +10,11 @@ export interface PdfDocument {
   annotationRevision?:number;
 }
 
+export interface RecentPdf {
+  name: string;
+  path: string;
+}
+
 export interface ParagraphInfo {
   paragraph: number;
   lines?: number[];

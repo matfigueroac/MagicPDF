@@ -1698,7 +1698,7 @@ export function AnnotationWorkspace(p: Props) {
           </div>
         </details>
       </ToolbarPortal>
-      <ToolbarPortal id="left-panel-controls">
+      <ToolbarPortal id="layers-menu-controls">
         <button
           aria-label="Capas"
           title="Ver y organizar capas"
@@ -1706,7 +1706,7 @@ export function AnnotationWorkspace(p: Props) {
           aria-expanded={layersOpen}
           onClick={() => setLayersOpen((open) => !open)}
         >
-          <Layers3 size={17} />
+          <Layers3 size={15} /> Capas
         </button>
       </ToolbarPortal>
       {layersOpen && (

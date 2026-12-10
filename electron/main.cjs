@@ -7,11 +7,17 @@ let mainWindow = null;
 let initialPdfPath = null;
 let closeAllowed = false;
 let closeGuardReady = false;
+const titleBar = {
+  dark: { color: '#1a1d24', symbolColor: '#d6dbe5', height: 44 },
+  light: { color: '#ffffff', symbolColor: '#344054', height: 44 },
+};
 const { confirmDocuments } = require('./document-close.cjs');
 const { savePdf } = require('./atomic-save.cjs');
+const { createRecentFiles } = require('./recent-files.cjs');
 const { createWindowsUpdates } = require('./windows-updates.cjs');
 const { windowsUpdatePublisher, windowsUpdateChannel } = require('../package.json');
 const appVersion = app.getVersion();
+const recentFiles = createRecentFiles(app.getPath('userData'));
 const windowsUpdates = createWindowsUpdates({
   dialog, publisher: windowsUpdatePublisher, version: appVersion, storeBuild: windowsUpdateChannel === 'store',
   enabled: process.platform === 'win32' && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE,
@@ -79,7 +85,7 @@ async function createWindow(startUrl) {
     minHeight: 640,
     title: 'MagicPDF Pro Lite',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#20232b', symbolColor: '#d6dbe5', height: 40 },
+    titleBarOverlay: titleBar.dark,
     backgroundColor: '#0A0A0E',
     autoHideMenuBar: true,
     show: false,
@@ -115,6 +121,11 @@ async function createWindow(startUrl) {
 }
 
 ipcMain.on('close-guard-ready', event => { if (event.sender === mainWindow?.webContents) closeGuardReady = true; });
+ipcMain.on('window-theme', (event, theme) => {
+  if (event.sender === mainWindow?.webContents && (theme === 'dark' || theme === 'light')) {
+    mainWindow.setTitleBarOverlay(titleBar[theme]);
+  }
+});
 ipcMain.handle('confirm-documents', async (event, documents, withVersions) => {
   if (event.sender !== mainWindow?.webContents || !Array.isArray(documents)) return false;
   try {
@@ -138,6 +149,16 @@ ipcMain.handle('check-updates', async event => {
 
 ipcMain.handle('get-initial-file', () => {
   return initialPdfPath;
+});
+
+ipcMain.handle('list-recent-files', event => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return [];
+  return recentFiles.list();
+});
+
+ipcMain.handle('remember-recent-files', (event, files) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || !Array.isArray(files)) return;
+  recentFiles.remember(files);
 });
 
 ipcMain.handle('open-file-dialog', async () => {

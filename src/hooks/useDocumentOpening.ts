@@ -23,7 +23,8 @@ export function useDocumentOpening(onOpened: (docs: PdfDocument[], view: ViewMod
         const name = typeof source === "string" ? source.split(/[\\/]/).pop() || source : source.name;
         try {
           if (!/\.pdf$/i.test(name)) throw new Error("formato");
-          const diskPath = typeof source === "string" ? source : (source as File & { path?: string }).path;
+          const diskPath = typeof source === "string" ? source :
+            window.electronAPI?.getPathForFile?.(source) || (source as File & { path?: string }).path;
           if (diskPath) opened.push(await openFilePath(diskPath));
           else if (typeof source !== "string") opened.push(...await uploadFiles([source]));
         } catch (error) {
@@ -31,7 +32,15 @@ export function useDocumentOpening(onOpened: (docs: PdfDocument[], view: ViewMod
           failed.push(name);
         }
       }
-      if (opened.length) onOpened(opened, view);
+      if (opened.length) {
+        const diskPaths = opened.flatMap(doc => doc.originalDiskPath ? [doc.originalDiskPath] : []);
+        if (diskPaths.length) {
+          await window.electronAPI?.rememberRecentFiles?.(diskPaths).catch(() => {
+            console.warn("No se pudo guardar el historial de PDF recientes.");
+          });
+        }
+        onOpened(opened, view);
+      }
       if (failed.length) setOpenError(storageError || `No se pudo abrir: ${failed.join(", ")}. Selecciona un PDF válido y vuelve a intentarlo.`);
     } finally {
       setPending(count => count - 1);

@@ -41,7 +41,9 @@ try {
   await expect(win.getByRole('tab')).toHaveCount(1);
   const expectedVersion=JSON.parse(await fs.readFile('package.json','utf8')).version;
   assert.equal(await app.evaluate(({app})=>app.getVersion()),expectedVersion);
-  assert.equal(await win.locator('.titlebar-version').textContent(),expectedVersion);
+  await win.getByLabel('Inicio',{exact:true}).click();
+  await expect(win.getByText('MagicPDF Pro · Versión ' + expectedVersion,{exact:true})).toBeVisible();
+  await win.getByLabel('Inicio',{exact:true}).click();
   assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isMaximized()),true,'The PDF window must open maximized');
   assert.equal(await win.locator('.workspace-bar').count(),1);
   assert.equal(await win.locator('.reader-toolbar,.pro-toolbar').count(),0);
@@ -49,10 +51,8 @@ try {
   assert.equal(await win.getByLabel('Figuras y dibujo',{exact:true}).isVisible(),true);
   const homeBounds=await win.getByLabel('Inicio',{exact:true}).boundingBox();
   const pagesBounds=await win.getByRole('button',{name:'Mostrar páginas',exact:true}).boundingBox();
-  const layersBounds=await win.getByRole('button',{name:'Capas',exact:true}).boundingBox();
   const undoBounds=await win.getByRole('button',{name:'Deshacer',exact:true}).boundingBox();
-  assert(pagesBounds.x>homeBounds.x && layersBounds.x>pagesBounds.x && layersBounds.x<undoBounds.x);
-  assert.equal(await win.getByLabel('Organizar',{exact:true}).isVisible(),true);
+  assert(pagesBounds.x>homeBounds.x && undoBounds.x>pagesBounds.x);
   assert.equal(await win.getByLabel('Herramientas',{exact:true}).isVisible(),true);
   assert.equal(await win.getByRole('button',{name:'Cuadro de texto',exact:true}).count(),0);
   const originalPaper=await win.getByLabel('Color de lectura').inputValue();
@@ -151,6 +151,7 @@ try {
     const indices=rows.map((a,i)=>a.groupId===persistent[0].groupId?i:-1).filter(i=>i>=0);assert.equal(indices.length,2);assert.equal(indices[1]-indices[0],1);
   };
   for(const name of ['Traer al frente','Enviar al fondo','Adelantar','Atrasar','Traer al frente'])await orderAction(name);
+  await win.getByLabel('Herramientas',{exact:true}).click();
   await win.getByRole('button',{name:'Capas',exact:true}).click();
   const layerPanel=win.getByLabel('Panel de capas',{exact:true}),layerRow=layerPanel.locator(`[data-layer-scope="group"][data-layer-id="${persistent[0].groupId}"]`);
   const layerAction=async(run)=>{const response=win.waitForResponse(r=>r.url().endsWith('/api/annotation-layer')&&r.request().method()==='POST');await run();const res=await response;assert.equal(res.ok(),true);return(await res.json()).annotations;};

@@ -272,6 +272,16 @@ test("editing a scan replaces its visible letters in the same viewer", async ({ 
       const { data } = surface.getContext("2d")!.getImageData(0, 0, surface.width, surface.height);
       return data.reduce((hash, byte) => Math.imul(hash ^ byte, 16777619), 2166136261);
     });
+    // A visible canvas can still be blank while PDF.js decodes the scan.
+    const hasInk = () => canvas.evaluate(el => {
+      const surface = el as HTMLCanvasElement;
+      const { data } = surface.getContext("2d")!.getImageData(0, 0, surface.width, surface.height);
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] === 255 && data[i] < 100) return true;
+      }
+      return false;
+    });
+    await expect.poll(hasInk).toBe(true);
     const before = await pixels();
     await page.getByRole("button", { name: "Editar PDF", exact: true }).click();
     const recognized = page.waitForResponse(response => response.url().endsWith("/api/ocr"));
@@ -282,12 +292,14 @@ test("editing a scan replaces its visible letters in the same viewer", async ({ 
     expect(data.results[0].words, data.results[0].text).toBeGreaterThan(0);
     const target = page.getByRole("button", { name: /^Editar texto: .*ORIGINAL/ });
     await target.click();
+    await expect.poll(hasInk).toBe(true);
     expect(await pixels()).toBe(before);
     const input = page.getByRole("textbox", { name: "Editar texto del PDF" });
     await input.fill((await input.inputValue()).replace("ORIGINAL", "NUEVO"));
     await input.press("Control+Enter");
     await expect(page.locator(".reader .textLayer").first()).toContainText("NUEVO");
     await expect(page.locator(".reader .textLayer").first()).not.toContainText("ORIGINAL");
+    await expect.poll(hasInk).toBe(true);
     await expect.poll(pixels).not.toBe(before);
   } finally {
     await page.close();

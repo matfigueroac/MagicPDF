@@ -17,7 +17,7 @@ También puedes instalar MagicPDF Pro gratis desde Microsoft Store en Windows x6
 ## Prueba MagicPDF con un documento de ejemplo
 
 1. Descarga el [informe de ejemplo](docs/ejemplo-magicpdf.pdf) y ábrelo con **Ctrl+O**.
-2. Selecciona una frase y pulsa **Resaltar**. Abre **Organizar páginas** para cambiar el orden o girar una página.
+2. Selecciona una frase y pulsa **Resaltar**. En **Organizar páginas**, marca varias miniaturas con **Mayús + clic**, pulsa **Girar selección** y revisa el resultado antes de **Aplicar cambios**.
 3. Elige **Inicio → Guardar como…** para guardar el resultado en otro archivo.
 
 | Anotar | Organizar | Exportar texto |

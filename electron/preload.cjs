@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const versionArgument = '--magicpdf-app-version=';
 
@@ -10,7 +10,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('open-pdf-file', listener);
   },
   getInitialFile: () => ipcRenderer.invoke('get-initial-file'),
+  getPathForFile: file => webUtils.getPathForFile(file),
+  listRecentFiles: () => ipcRenderer.invoke('list-recent-files'),
+  rememberRecentFiles: files => ipcRenderer.invoke('remember-recent-files', files),
   checkUpdates: () => ipcRenderer.invoke('check-updates'),
+  setWindowTheme: (theme) => ipcRenderer.send('window-theme', theme),
   onRequestClose: (callback) => {
     const listener = () => callback();
     ipcRenderer.on('request-close', listener);

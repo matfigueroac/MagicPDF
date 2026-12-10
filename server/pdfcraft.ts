@@ -602,9 +602,15 @@ export async function reorganizePages(
   const steps: Array<{ tool: string; args: Record<string, unknown> }> = [
     { tool: 'doc_open', args: { path: pdfPath } },
   ];
+  // A single PDFCraft operation accepts all pages with the same rotation.
+  const groups = new Map<number, number[]>();
   for (const { page, by } of rotations) {
     if (!validPage(page) || ![90, 180, 270, -90].includes(by)) throw new Error('Rotación inválida');
-    steps.push({ tool: 'page_rotate', args: { doc: 1, pages: [page], degrees: by } });
+    if (!groups.has(by)) groups.set(by, []);
+    groups.get(by)!.push(page);
+  }
+  for (const [degrees, group] of groups) {
+    steps.push({ tool: 'page_rotate', args: { doc: 1, pages: group, degrees } });
   }
   if (deletions.length) steps.push({ tool: 'page_delete', args: { doc: 1, pages: deletions } });
   if (order !== undefined) {

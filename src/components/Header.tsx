@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import {
   Home,
   Save,
@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { PdfDocument, ViewMode } from "../types";
 interface HeaderProps {
+  children: ReactNode;
   activeDoc: PdfDocument | null;
   onCloseDoc: (id: string) => void;
   onUploadClick: () => void;
@@ -30,6 +31,7 @@ interface HeaderProps {
 }
 export function Header(p: HeaderProps) {
   const bar = useRef<HTMLElement>(null);
+  const appVersion = window.electronAPI?.appVersion ?? __APP_VERSION__;
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
       bar.current?.querySelectorAll("details[open]").forEach((detail) => {
@@ -57,10 +59,16 @@ export function Header(p: HeaderProps) {
         ?.removeAttribute("open");
   };
   return (
-    <header ref={bar} className="workspace-bar" aria-label="Barra principal">
+    <header
+      ref={bar}
+      className={`workspace-bar${window.electronAPI ? " desktop-titlebar" : ""}`}
+      data-document={!!p.activeDoc}
+      aria-label="Barra principal"
+    >
+      <span className="titlebar-brand" title="MagicPDF Pro">MagicPDF</span>
       <details className="workspace-menu">
-        <summary aria-label="Inicio">
-          <Home size={15} /> Inicio <ChevronDown size={12} />
+        <summary aria-label="Inicio" title="Inicio">
+          <Home size={16} /> <span className="menu-label">Inicio</span> <ChevronDown size={11} />
         </summary>
         <div className="workspace-dropdown" onClick={closeMenu}>
           <button onClick={p.onOpenDashboard}>Ir al inicio</button>
@@ -95,8 +103,10 @@ export function Header(p: HeaderProps) {
               </button>
             </>
           )}
+          <span className="pro-session">MagicPDF Pro · Versión {appVersion}</span>
         </div>
       </details>
+      {p.children}
       {p.activeDoc && p.viewMode !== "dashboard" && (
         <>
           <button aria-label="Mostrar páginas"
@@ -105,7 +115,6 @@ export function Header(p: HeaderProps) {
             aria-controls="document-pages" onClick={p.onTogglePages}>
             <PanelLeft size={17} />
           </button>
-          <div id="left-panel-controls" className="reader-controls" />
         </>
       )}
       <div id="history-controls" className="reader-controls" />
@@ -116,8 +125,8 @@ export function Header(p: HeaderProps) {
               <span className="bar-divider" />
               <div id="reader-controls" className="reader-controls" />
               {p.viewMode !== "viewer" && (
-                <button className="return-reading" onClick={p.onRead}>
-                  <ArrowLeft size={15} /> Volver a lectura
+                <button className="return-reading" aria-label="Volver a lectura" title="Volver a lectura" onClick={p.onRead}>
+                  <ArrowLeft size={16} /> <span>Volver a lectura</span>
                 </button>
               )}
               <div id="pro-controls" className="reader-controls" />
@@ -136,9 +145,6 @@ export function Header(p: HeaderProps) {
         </>
       )}
       {!p.activeDoc && <div className="bar-spacer" />}
-      {p.activeDoc && (p.viewMode === "viewer" || p.viewMode === "editor") && (
-        <div id="reading-controls" className="reading-controls" />
-      )}
       <button
         aria-label="Cambiar tema"
         title={

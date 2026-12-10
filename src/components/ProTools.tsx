@@ -5,7 +5,6 @@ import {
   ScanText,
   ListChecks,
   X,
-  Files,
   Wrench,
   ChevronDown,
 } from "lucide-react";
@@ -224,18 +223,6 @@ export function ProTools({
         </button>
       </ToolbarPortal>
       <ToolbarPortal id="pro-controls">
-        <details className="workspace-menu">
-          <summary aria-label="Organizar" title="Organizar, unir y dividir páginas">
-            <Files size={17} /><span className="menu-label">Organizar</span><ChevronDown size={10} />
-          </summary>
-          <div className="workspace-dropdown" onClick={event => {
-            if ((event.target as HTMLElement).closest("button")) event.currentTarget.closest("details")?.removeAttribute("open");
-          }}>
-            <button onClick={() => { setPanel(null); onNavigate("organize"); }}>Organizar páginas</button>
-            <button onClick={() => { setPanel(null); onNavigate("tools", "merge"); }}>Unir PDF</button>
-            <button onClick={() => { setPanel(null); onNavigate("tools", "split"); }}>Dividir PDF</button>
-          </div>
-        </details>
         <details className="workspace-menu menu-right">
           <summary aria-label="Herramientas" title="Herramientas del documento">
             <Wrench size={17} /><span className="menu-label">Herramientas</span><ChevronDown size={10} />
@@ -247,6 +234,13 @@ export function ProTools({
                 event.currentTarget.closest("details")?.removeAttribute("open");
             }}
           >
+            <div className="menu-section">Páginas</div>
+            <button onClick={() => { setPanel(null); onNavigate("organize"); }}>Organizar páginas</button>
+            <button onClick={() => { setPanel(null); onNavigate("tools", "merge"); }}>Unir PDF</button>
+            <button onClick={() => { setPanel(null); onNavigate("tools", "split"); }}>Dividir PDF</button>
+            <div id="layers-menu-controls" />
+            <hr />
+            <div className="menu-section">Documento</div>
             <button
               aria-pressed={panel === "ocr"}
               disabled={busy}

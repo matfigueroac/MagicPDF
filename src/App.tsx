@@ -3,18 +3,11 @@ import { Header } from "./components/Header";
 import { DocumentTabs } from "./components/DocumentTabs";
 import { PageRail } from "./components/PageRail";
 import { DashboardView } from "./components/DashboardView";
-const ViewerView = lazy(() =>
-  import("./components/ReaderView").then((module) => ({
-    default: module.ViewerView,
-  })),
-);
 import { useDocumentOpening } from "./hooks/useDocumentOpening";
 import { invalidatePageImages } from "./api/client";
 import { awaitAnnotationWrites } from "./api/client";
-import { OrganizeView } from "./components/OrganizeView";
-import { ToolsView } from "./components/ToolsView";
 import { ProTools } from "./components/ProTools";
-import { PdfDocument, ViewMode, ToolType } from "./types";
+import type { PdfDocument, RecentPdf, ViewMode, ToolType } from "./types";
 import {
   exportDocumentText,
   compressDocument,
@@ -23,13 +16,29 @@ import {
 import { X } from "lucide-react";
 import { ExportTextDialog } from "./components/ExportTextDialog";
 
+const ViewerView = lazy(() =>
+  import("./components/ReaderView").then((module) => ({
+    default: module.ViewerView,
+  })),
+);
+const OrganizeView = lazy(() =>
+  import("./components/OrganizeView").then(m => ({ default: m.OrganizeView })),
+);
+const ToolsView = lazy(() =>
+  import("./components/ToolsView").then(m => ({ default: m.ToolsView })),
+);
+
 declare global {
   interface Window {
     electronAPI?: {
       appVersion?: string;
       onOpenPdf: (callback: (filePath: string) => void) => () => void;
       getInitialFile: () => Promise<string | null>;
+      getPathForFile?: (file: File) => string;
+      listRecentFiles?: () => Promise<RecentPdf[]>;
+      rememberRecentFiles?: (files: string[]) => Promise<void>;
       checkUpdates: () => Promise<void>;
+      setWindowTheme?: (theme: "dark" | "light") => void;
       onRequestClose: (callback: () => void) => () => void;
       confirmDocuments: (documents: PdfDocument[], withVersions?: boolean) => Promise<boolean | Record<string,string>>;
       closeConfirmed: () => void;
@@ -163,6 +172,7 @@ export const App: React.FC = () => {
       document.documentElement.classList.remove("dark");
     }
     localStorage.setItem("magicpdf_theme", theme);
+    window.electronAPI?.setWindowTheme?.(theme);
   }, [theme]);
 
   const toggleTheme = () => {
@@ -412,14 +422,6 @@ export const App: React.FC = () => {
         className="hidden"
       />
 
-      {/* Top Header with Quick File Actions & Theme Selector */}
-      <DocumentTabs
-        documents={documents}
-        activeDoc={activeDoc}
-        onSelectDoc={handleSelectDoc}
-        onCloseDoc={handleCloseDoc}
-        onOpen={handleOpenAction}
-      />
       <Header
         activeDoc={activeDoc}
         onCloseDoc={handleCloseDoc}
@@ -437,7 +439,14 @@ export const App: React.FC = () => {
         onRead={() => handleNavigate("viewer")}
         pagesOpen={pagesOpen}
         onTogglePages={() => setPagesOpen((open) => !open)}
-      />
+      >
+        <DocumentTabs
+          documents={documents}
+          activeDoc={activeDoc}
+          onSelectDoc={handleSelectDoc}
+          onCloseDoc={handleCloseDoc}
+        />
+      </Header>
 
       {opening.openError && (
         <div className="open-error">
@@ -460,6 +469,7 @@ export const App: React.FC = () => {
         {/* Left Sidebar (Only visible when a document is opened) */}
         {activeDoc && viewMode !== "dashboard" && pagesOpen && (
           <PageRail
+            key={activeDoc.id}
             document={activeDoc}
             currentPage={currentPage}
             onPageChange={setCurrentPage}
@@ -476,6 +486,11 @@ export const App: React.FC = () => {
               onNavigate={handleNavigate}
               isUploading={opening.isUploading}
               onOpenClick={handleOpenAction}
+              onOpenRecent={file => {
+                const openDoc = documents.find(doc => doc.originalDiskPath === file);
+                if (openDoc) handleSelectDoc(openDoc);
+                else void opening.openSources([file]);
+              }}
             />
           )}
 
@@ -502,23 +517,25 @@ export const App: React.FC = () => {
             </Suspense>
           )}
 
-          {viewMode === "organize" && activeDoc && (
-            <OrganizeView
-              key={`${activeDoc.id}:${activeDoc.revision || 0}`}
-              document={activeDoc}
-              onDocumentUpdated={handleDocumentUpdated}
-            />
-          )}
+          <Suspense fallback={<div className="m-auto text-sm" role="status">Cargando herramientas…</div>}>
+            {viewMode === "organize" && activeDoc && (
+              <OrganizeView
+                key={`${activeDoc.id}:${activeDoc.revision || 0}`}
+                document={activeDoc}
+                onDocumentUpdated={handleDocumentUpdated}
+              />
+            )}
 
-          {viewMode === "tools" && (
-            <ToolsView
-              initialTool={activeTool}
-              activeDoc={activeDoc}
-              documents={documents}
-              onDocumentAdded={handleDocumentAdded}
-              onDocumentUpdated={handleDocumentUpdated}
-            />
-          )}
+            {viewMode === "tools" && (
+              <ToolsView
+                initialTool={activeTool}
+                activeDoc={activeDoc}
+                documents={documents}
+                onDocumentAdded={handleDocumentAdded}
+                onDocumentUpdated={handleDocumentUpdated}
+              />
+            )}
+          </Suspense>
         </div>
       </main>
 
