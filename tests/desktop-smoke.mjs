@@ -69,7 +69,8 @@ try {
   await win.waitForFunction(w=>document.querySelector('.reader .page').getBoundingClientRect().width>w,zoomWidth);
   await win.keyboard.down('Control');await win.mouse.wheel(0,120);await win.keyboard.up('Control');
   await win.waitForFunction(w=>Math.abs(document.querySelector('.reader .page').getBoundingClientRect().width-w)<2,zoomWidth);
-  await win.locator('.reader canvas').first().evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  // PDF.js restores the selectable text layer after painting the settled zoom.
+  await expect(win.locator('.reader .textLayer').first().getByText('Desktop verification')).toBeVisible();
   const originalCanvas=await win.locator('.reader canvas').first().elementHandle();
   await win.getByRole('button',{name:'Insertar cuadro de texto',exact:true}).click();
   const pageBox=await win.locator('.reader .page').first().boundingBox();
