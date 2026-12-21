@@ -6,6 +6,17 @@ import type { Change, Sheet } from './pagePlan';
 const rowHeight = 264;
 const gap = 14;
 
+function SheetPreview({ src, rotation }: { src: string; rotation: number }) {
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  return (
+    <span className="sheet-preview" aria-busy={state === 'loading'}>
+      {state !== 'ready' && <span>{state === 'error' ? 'Sin vista previa' : 'Cargando…'}</span>}
+      <img decoding="async" alt="" src={src} style={{ transform: 'rotate(' + rotation + 'deg)' }}
+        onLoad={() => setState('ready')} onError={() => setState('error')} />
+    </span>
+  );
+}
+
 interface GridProps {
   filename: string;
   pages: Sheet[];
@@ -92,10 +103,7 @@ export function OrganizerGrid({ filename, pages, selected, select, edit, lastAct
                   Página {id}
                   <span>{deleted ? 'Eliminada' : rotation ? rotation + '°' : ''}</span>
                 </span>
-                <span className="sheet-preview">
-                  <img decoding="async" alt="" src={getPageImageUrl(filename, id, 36)}
-                    style={{ transform: 'rotate(' + rotation + 'deg)' }} />
-                </span>
+                <SheetPreview key={filename} src={getPageImageUrl(filename, id, 36)} rotation={rotation} />
               </button>
               <div className="sheet-actions">
                 <button title="Rotar 90°" disabled={busy || deleted}

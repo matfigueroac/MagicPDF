@@ -13,6 +13,10 @@ export function useDocumentOpening(onOpened: (docs: PdfDocument[], view: ViewMod
 
   const openSources = useCallback(async (sources: Source[], view: ViewMode = "viewer") => {
     if (!sources.length) return;
+    // Fetch the reader while the local server validates the PDF. The lazy
+    // component reuses this import, and the dashboard stays lightweight.
+    if (view === "viewer" || view === "editor")
+      void import("../components/ReaderView").catch(() => {});
     setPending(count => count + 1);
     setOpenError("");
     const opened: PdfDocument[] = [];

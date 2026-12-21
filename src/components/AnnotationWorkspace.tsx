@@ -159,20 +159,29 @@ export function AnnotationWorkspace(p: Props) {
     known.current = new Set(p.annotations.map((a) => a.id));
   }, [p.annotations]);
   useEffect(() => {
-    if (!p.bus) return;
+    const viewer = p.viewer;
+    if (!p.bus || !viewer) return;
+    const mounted = hosts.current;
     const tick = () => {
-      if (p.viewer)
-        for (let i = 0; i < p.viewer.pagesCount; i++) {
-          const view = p.viewer.getPageView(i);
-          if (!view?.div) continue;
-          let host = hosts.current.get(i);
-          if (!host) {
-            host = document.createElement("div");
-            host.className = "magicpdf-annotations";
-            hosts.current.set(i, host);
-          }
-          if (host.parentNode !== view.div) view.div.append(host);
+      // PDF.js resets page children on zoom and evicts distant canvases.
+      // Keep the interactive SVGs on the same bounded set of pages.
+      const cached = new Set<number>();
+      for (const view of viewer.getCachedPageViews()) {
+        const index = view.id - 1;
+        cached.add(index);
+        let host = mounted.get(index);
+        if (!host) {
+          host = document.createElement("div");
+          host.className = "magicpdf-annotations";
+          mounted.set(index, host);
         }
+        if (host.parentNode !== view.div) view.div.append(host);
+      }
+      for (const [index, host] of mounted) {
+        if (cached.has(index)) continue;
+        host.remove();
+        mounted.delete(index);
+      }
       render((n) => n + 1);
     };
     for (const event of ["pagerendered", "scalechanging", "rotationchanging"])
@@ -181,6 +190,8 @@ export function AnnotationWorkspace(p: Props) {
     return () => {
       for (const event of ["pagerendered", "scalechanging", "rotationchanging"])
         p.bus?.off(event, tick);
+      for (const host of mounted.values()) host.remove();
+      mounted.clear();
     };
   }, [p.bus, p.viewer]);
   useEffect(() => {
@@ -768,10 +779,9 @@ export function AnnotationWorkspace(p: Props) {
   );
   const overlays = [];
   if (p.viewer?.pdfDocument)
-    for (let index = 0; index < p.viewer.pagesCount; index++) {
+    for (const [index, host] of hosts.current) {
       const view = p.viewer.getPageView(index);
-      const host = hosts.current.get(index);
-      if (!view?.div || !view.viewport || !host) continue;
+      if (!view?.div || !view.viewport) continue;
       const viewport = view.viewport,
         scale = viewport.scale,
         toScreen = (point: number[]) =>

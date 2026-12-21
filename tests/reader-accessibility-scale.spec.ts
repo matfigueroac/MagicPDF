@@ -69,11 +69,61 @@ test('accessible reader in forced colors with a 500-page PDF', async ({ page, br
     await expect(page.getByRole('button', { name: 'Página siguiente', exact: true })).toBeDisabled();
     const canvases = await reader.locator('canvas').count();
     expect(canvases).toBeLessThan(30);
+    await expect(reader.locator('.page[data-page-number="500"] .annotation-overlay')).toHaveCount(1);
+    expect(await reader.locator('.annotation-overlay').count()).toBeLessThan(30);
     console.log(JSON.stringify({ pages: 500, pdfBytes: buffer.length, openMs, scrollMs, jumpsMs, canvases, initialMemory, finalMemory: await memory() }));
   } finally {
     if (filename) {
       await page.close();
       await fs.rm(path.join('storage/uploads', filename), { force: true });
     }
+  }
+});
+
+test('zoom por ráfagas y aviso de OCR al volver a una página sin texto', async ({ page }) => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([595, 842]).drawText('Texto digital', { x: 60, y: 720 });
+  pdf.addPage([595, 842]).drawRectangle({ x: 30, y: 400, width: 200, height: 80 });
+  let filename = '';
+  try {
+    await page.goto('/');
+    const upload = page.waitForResponse(r => r.url().endsWith('/api/upload'));
+    await page.locator('input[type=file]').first().setInputFiles({
+      name: 'Mixto.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()),
+    });
+    filename = (await (await upload).json()).documents[0].filename;
+    const text = page.locator('.page[data-page-number="1"] .textLayer');
+    await expect(text).toContainText('Texto digital');
+    const zoom = page.getByLabel('Zoom', { exact: true });
+    await zoom.selectOption('1');
+    await page.getByRole('button', { name: 'Acercar', exact: true }).click();
+    await expect(zoom.locator('option:disabled')).toHaveText('120%');
+    await page.getByRole('button', { name: 'Alejar', exact: true }).click();
+    await expect(zoom.locator('option:disabled')).toHaveText('100%');
+    const changes = await page.locator('.reader-scroll').evaluate(async host => {
+      const viewer = host.querySelector('.pdfViewer')!;
+      let count = 0;
+      const observer = new MutationObserver(records => { count += records.length; });
+      observer.observe(viewer, { attributeFilter: ['style'] });
+      for (let i = 0; i < 8; i++) {
+        host.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -10,
+          clientX: 400, clientY: 300, cancelable: true, bubbles: true }));
+      }
+      await new Promise(requestAnimationFrame);
+      observer.disconnect();
+      return count;
+    });
+    expect(changes).toBe(1);
+    await expect(zoom.locator('option:disabled')).toHaveText('117%');
+    await expect(text).toBeVisible();
+    const hint = page.getByRole('button', { name: 'Reconocer texto', exact: true });
+    const number = page.getByLabel('Número de página', { exact: true });
+    for (const n of [2, 1, 2]) {
+      await number.fill(String(n));
+      await expect(hint).toHaveCount(n === 2 ? 1 : 0);
+    }
+  } finally {
+    await page.close();
+    if (filename) await fs.rm(path.join('storage/uploads', filename), { force: true });
   }
 });

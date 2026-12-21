@@ -17,6 +17,8 @@ import {
   ChevronRight,
   ZoomIn,
   ZoomOut,
+  Minus,
+  Plus,
   RotateCw,
   Search,
   Highlighter,
@@ -206,6 +208,7 @@ export function ViewerView({
     let disposed = false;
     restoringView.current = true;
     setReady(false);
+    setScanned(false);
     setError("");
     setSelection(null);
     const bus = new EventBus(),
@@ -249,8 +252,21 @@ export function ViewerView({
       positionRestored = true;
       restoringView.current = false;
     });
+    // Reuse the rendered text instead of extracting the page a second time.
+    const emptyPages = new Set<number>();
+    bus.on("textlayerrendered", ({ pageNumber, error }: { pageNumber: number; error?: unknown }) => {
+      if (disposed || error) return;
+      const layer = viewer.getPageView(pageNumber - 1)?.textLayer;
+      if (!layer) return;
+      const empty = !layer.div.textContent?.trim();
+      if (empty) emptyPages.add(pageNumber);
+      else emptyPages.delete(pageNumber);
+      if (viewer.currentPageNumber === pageNumber) setScanned(empty);
+    });
     bus.on("pagechanging", ({ pageNumber }: { pageNumber: number }) => {
-      if (!disposed) pageCallback.current(pageNumber);
+      if (disposed) return;
+      setScanned(emptyPages.has(pageNumber));
+      pageCallback.current(pageNumber);
     });
     bus.on("scalechanging", ({ scale }: { scale: number }) => {
       if (!disposed) setZoom(Math.round(scale * 100));
@@ -300,26 +316,37 @@ export function ViewerView({
     });
     resize.observe(host.current);
     const scrollHost = host.current;
+    let frame = 0;
+    let pendingScale = 0;
+    let x = 0, y = 0;
+    const applyZoom = () => {
+      frame = 0;
+      if (disposed || !viewer.pdfDocument || pendingScale === viewer.currentScale) return;
+      const page = document.elementFromPoint(x, y)?.closest(".page") ||
+        viewer.getPageView(viewer.currentPageNumber - 1)?.div;
+      const before = page?.getBoundingClientRect();
+      // Show the scaled canvas immediately, then rasterize after the gesture.
+      viewer.updateScale({ scaleFactor: pendingScale / viewer.currentScale,
+        drawingDelay: 100, origin: [x, y] });
+      // Compensate for our custom spacing between pages.
+      if (page && before?.width && before.height) {
+        const after = page.getBoundingClientRect();
+        scrollHost.scrollLeft += after.left + (x - before.left) * after.width / before.width - x;
+        scrollHost.scrollTop += after.top + (y - before.top) * after.height / before.height - y;
+      }
+    };
     const wheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       // Keep browser/window zoom fixed; only the PDF changes scale.
       event.preventDefault();
       if (disposed || !viewer.pdfDocument || !event.deltaY) return;
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scrollHost.clientHeight : 1);
-      const target = Math.min(4, Math.max(0.25,
-        viewer.currentScale * Math.exp(-Math.max(-240, Math.min(240, delta)) * 0.002)));
-      if (target === viewer.currentScale) return;
-      const page = (event.target as Element).closest('.page') || viewer.getPageView(viewer.currentPageNumber - 1)?.div;
-      const before = page?.getBoundingClientRect();
-      viewer.updateScale({ scaleFactor: target / viewer.currentScale,
-        origin: [event.clientX, event.clientY] });
-      // Our page spacing differs from PDF.js defaults. Correct its scroll origin
-      // using the page geometry so fast wheel input stays under the cursor too.
-      if (page && before?.width && before.height) {
-        const after = page.getBoundingClientRect();
-        scrollHost.scrollLeft += after.left + (event.clientX - before.left) * after.width / before.width - event.clientX;
-        scrollHost.scrollTop += after.top + (event.clientY - before.top) * after.height / before.height - event.clientY;
-      }
+      const base = frame ? pendingScale : viewer.currentScale;
+      pendingScale = Math.min(4, Math.max(0.25,
+        base * Math.exp(-Math.max(-240, Math.min(240, delta)) * 0.002)));
+      x = event.clientX;
+      y = event.clientY;
+      if (!frame) frame = requestAnimationFrame(applyZoom);
     };
     scrollHost.addEventListener('wheel', wheel, { passive: false });
     return () => {
@@ -334,6 +361,7 @@ export function ViewerView({
       if (readingPositions.size > 32)
         readingPositions.delete(readingPositions.keys().next().value!);
       disposed = true;
+      cancelAnimationFrame(frame);
       scrollHost.removeEventListener('wheel', wheel);
       resize.disconnect();
       engine.current = null;
@@ -368,24 +396,6 @@ export function ViewerView({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  useEffect(() => {
-    let active = true;
-    setScanned(false);
-    if (ready)
-      void engine.current?.viewer.pdfDocument
-        ?.getPage(currentPage)
-        .then((page) => page.getTextContent())
-        .then((content) => {
-          if (active)
-            setScanned(
-              !content.items.some((item) => "str" in item && item.str.trim()),
-            );
-        })
-        .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [ready, currentPage, doc.filename, doc.revision]);
   useEffect(() => {
     const changed = () => {
       if (window.getSelection()?.isCollapsed) setSelection(null);
@@ -581,8 +591,13 @@ export function ViewerView({
         >
           <Search size={17} />
         </button>
+        <button className="zoom-step" aria-label="Alejar" title="Alejar (Ctrl + rueda)"
+          disabled={!ready || zoom <= 25} onClick={() => scale(1 / 1.2)}>
+          <Minus size={15} />
+        </button>
         <select
           aria-label="Zoom"
+          title="Zoom del documento (Ctrl + rueda)"
           value=""
           disabled={!ready}
           onChange={(e) => {
@@ -595,12 +610,16 @@ export function ViewerView({
           </option>
           <option value="page-width">Ajustar al ancho</option>
           <option value="page-fit">Página completa</option>
-          {[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((n) => (
+          {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((n) => (
             <option key={n} value={n}>
               {n * 100}%
             </option>
           ))}
         </select>
+        <button className="zoom-step" aria-label="Acercar" title="Acercar (Ctrl + rueda)"
+          disabled={!ready || zoom >= 400} onClick={() => scale(1.2)}>
+          <Plus size={15} />
+        </button>
         <details className="workspace-menu menu-right">
           <summary title="Opciones de lectura" aria-label="Opciones de lectura">
             <Settings2 size={17} />
@@ -909,6 +928,7 @@ export function ViewerView({
           <label>
             <input
               aria-label="Número de página"
+              onFocus={(event) => event.currentTarget.select()}
               type="number"
               min={1}
               max={doc.pages}
